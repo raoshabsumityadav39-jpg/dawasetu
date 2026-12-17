@@ -1,0 +1,17 @@
+# One-click Render Blueprint deployment for DawaSetu (Single URL: React + FastAPI)
+# Connect Supabase PostgreSQL by pasting your Supabase Session Pooler URI into DATABASE_URL
+# in the Render Dashboard (sync: false keeps your DB password safely out of git!).
+services:
+  - type: web
+    name: dawasetu
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: DAWASETU_DB_PATH
+        value: /app/data/dawasetu.db
+      - key: DAWASETU_AUTO_SEED
+        value: "true"

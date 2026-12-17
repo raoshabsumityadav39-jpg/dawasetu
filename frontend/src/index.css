@@ -1,0 +1,11 @@
+@import "leaflet/dist/leaflet.css";
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Ensure Leaflet map containers sit cleanly beneath sticky navbars */
+.leaflet-container {
+  z-index: 10;
+  font-family: inherit;
+}

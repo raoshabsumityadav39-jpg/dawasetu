@@ -1,0 +1,68 @@
+{
+  "district_name": "Narmadapur District (Sample)",
+  "center": {
+    "lat": 22.75,
+    "lon": 77.72
+  },
+  "thresholds": {
+    "baseline_window_days": 60,
+    "shortage_threshold_days": 14,
+    "target_cover_days": 30,
+    "donor_min_cover_days": 30,
+    "min_transfer_shelf_life_days": 15,
+    "max_phc_transfer_km": 50,
+    "verification_max_age_days": 7,
+    "expiry_alert_days": [30, 60, 90]
+  },
+  "medicines": [
+    {
+      "id": "MED-01",
+      "name": "Paracetamol 500mg",
+      "unit": "tablets",
+      "default_unit_price": 1.5,
+      "surge_sensitivity": 0.5
+    },
+    {
+      "id": "MED-02",
+      "name": "ORS",
+      "unit": "packets",
+      "default_unit_price": 8.0,
+      "surge_sensitivity": 0.9
+    },
+    {
+      "id": "MED-03",
+      "name": "IV fluid",
+      "unit": "bottles",
+      "default_unit_price": 48.0,
+      "surge_sensitivity": 1.2
+    },
+    {
+      "id": "MED-04",
+      "name": "ACT antimalarial",
+      "unit": "courses",
+      "default_unit_price": 65.0,
+      "surge_sensitivity": 1.8
+    },
+    {
+      "id": "MED-05",
+      "name": "Chloroquine",
+      "unit": "tablets",
+      "default_unit_price": 4.0,
+      "surge_sensitivity": 1.5
+    },
+    {
+      "id": "MED-06",
+      "name": "Dengue NS1 kit",
+      "unit": "kits",
+      "default_unit_price": 180.0,
+      "surge_sensitivity": 2.5
+    },
+    {
+      "id": "MED-07",
+      "name": "Malaria rapid test kit",
+      "unit": "kits",
+      "default_unit_price": 55.0,
+      "surge_sensitivity": 2.0
+    }
+  ]
+}
