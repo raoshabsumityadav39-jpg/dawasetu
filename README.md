@@ -25,27 +25,57 @@ Audit reports across Indian states repeatedly show the same gap: medicine alloca
 ```text
 dawasetu/
 ├── backend/
+│   ├── auth.py          # Stdlib PBKDF2 PIN auth, HMAC-SHA256 tokens & login rate limiter (Live)
 │   ├── config.json      # 7 medicines, surge sensitivities, and policy thresholds
-│   ├── database.py      # SQLite schema and connection helpers
-│   ├── seed.py          # Synthetic sample data generator (1 warehouse, 10 PHCs, 6 months data)
+│   ├── database.py      # SQLite / Postgres dual layer + safe workspace migrations + audit log
+│   ├── seed.py          # Demo sample data generator (workspace='demo') + Live 2-PHC initializer
 │   ├── engine.py        # Pure-Python core logic module (all 9 business rules, zero DB imports)
-│   ├── main.py          # FastAPI REST API
+│   ├── main.py          # Workspace-isolated FastAPI REST API
 │   ├── test_engine.py   # 15 unit tests for engine.py (including required baseline & 320 ORS tests)
-│   └── test_api.py      # End-to-end FastAPI + SQLite tests
+│   ├── test_api.py      # End-to-end FastAPI + SQLite tests
+│   └── test_workspaces.py # Workspace isolation, migration, reset/restart, cold-start & role tests
 └── frontend/
     ├── .env.example     # Example VITE_API_URL configuration
     ├── netlify.toml     # Netlify build & SPA redirect config
     └── src/
         ├── App.jsx
         ├── api.js
-        ├── components/SampleBadge.jsx
+        ├── components/
+        │   ├── SampleBadge.jsx       # "Sample data" / "Live pilot" / "Estimated" badges + privacy banner
+        │   └── LiveLoginCard.jsx     # PIN sign-in gate for PHC1, PHC2, and Officer
         └── pages/
-            ├── DashboardPage.jsx     # Map (red/orange/green) + surge slider + List fallback
-            ├── TransfersPage.jsx     # Suggestions, plain-language reasons, status lifecycle
-            ├── StockEntryPage.jsx    # Mobile-friendly form + CSV upload + sample CSV download
+            ├── DashboardPage.jsx     # Map/List + surge slider + Live First-Time Guide
+            ├── TransfersPage.jsx     # Suggestions, plain-language reasons, Officer approval lifecycle
+            ├── StockEntryPage.jsx    # Stock batches (optional price), Estimated daily use, Issued today
             ├── ExpiryClaimsPage.jsx  # 90/60/30d alerts, Quarantine, Supplier Claims tracker
-            └── ImpactPage.jsx        # Projected Before vs After Approvals comparison
+            ├── ImpactPage.jsx        # Projected Before vs After Approvals comparison
+            └── PilotAdminPage.jsx    # Officer-only PHC name/location, manual distance & Audit Log
 ```
+
+## Two Isolated Workspaces in One App
+
+Use the **Demo | Live** switch in the top bar to move between two strictly isolated workspaces (`workspace = 'demo'` vs `workspace = 'live'`):
+
+| Feature | Demo Workspace (`demo`) | Live Pilot Workspace (`live`) |
+| --- | --- | --- |
+| **Badge & Privacy Notice** | **Sample data** | **Live pilot** + *"Enter stock counts only. No patient data."* |
+| **Access / Auth** | Open without login | PIN login required (`PHC1`, `PHC2`, `Officer`) with PBKDF2 hashing, signed tokens & failed-attempt lockout |
+| **Initial Facilities** | 1 District Warehouse + 10 fictional PHCs + 6 months synthetic data | Only 2 real PHCs (`PHC1_NAME`, `PHC2_NAME`) with zero stock, consumption, transfers, or claims |
+| **Permissions** | Full interactive sandbox | `PHC1` / `PHC2` edit only their own PHC; `Officer` sees both, approves transfers, edits PHC name/location/manual distance, and views the Audit Log |
+| **Cold Start (<14 days)** | 180 days seeded | PHCs enter **Estimated daily use** (labeled **Estimated**) until 14 real daily consumption days are logged; unit prices optional |
+| **Reset / Restart Safety** | **Reset demo data** restores 10-PHC sample data | Never wiped, modified, or duplicated by demo reset or app restarts |
+
+### Environment Variables (Backend)
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `ALLOWED_ORIGINS` | `http://localhost:5173` | Comma-separated CORS allowed origins |
+| `DATABASE_URL` | *(unset → SQLite)* | Optional PostgreSQL URI (e.g. Supabase/Neon); falls back to local SQLite |
+| `PHC1_NAME` / `PHC2_NAME` | `PHC 1` / `PHC 2` | Initial names for the 2 Live pilot PHCs on first boot |
+| `PHC1_PIN` / `PHC2_PIN` / `OFFICER_PIN` | `1111` / `2222` / `9999` | PINs for the 3 Live accounts (**change these in production!**) |
+| `DAWASETU_AUTH_SECRET` | *(random per process)* | Secret key for signing Live auth tokens across restarts |
+| `DAWASETU_AUTO_SEED` | `true` | Auto-seeds `workspace='demo'` only when demo tables are empty |
+
+> **Safe Migrations:** On startup, `init_db()` automatically runs an idempotent migration on both existing SQLite and PostgreSQL databases to add the `workspace` column to existing tables (defaulting pre-existing rows to `'demo'`) and creates `estimated_demand`, `audit_logs`, and `impact_snapshots`.
 
 ## Quick Start (Local)
 
@@ -108,8 +138,12 @@ This runs all existing unit and API tests across `test_engine.py` and `test_api.
      - **Health Check Path**: `/health`
      - **Plan**: `Free`
 3. Add environment variables in Render:
-   - `ALLOWED_ORIGINS` = `https://<your-netlify-site>.netlify.app` *(comma-separated if you want to allow multiple origins, e.g. `https://<your-netlify-site>.netlify.app,http://localhost:5173`)*
+   - `ALLOWED_ORIGINS` = `https://<your-netlify-site>.netlify.app` *(comma-separated if allowing multiple origins)*
    - `DAWASETU_AUTO_SEED` = `true`
+   - `PHC1_NAME`, `PHC2_NAME` = your two pilot PHC names
+   - `PHC1_PIN`, `PHC2_PIN`, `OFFICER_PIN` = strong PINs for the 3 Live accounts
+   - `DAWASETU_AUTH_SECRET` = a long random secret string (keeps Live sessions valid across restarts)
+   - `DATABASE_URL` *(recommended for Live pilot persistence)* = PostgreSQL connection URI (falls back to SQLite if unset)
 4. Deploy and verify `https://<your-render-service>.onrender.com/health` returns `{"status":"ok"}`.
 5. **Fresh-start SQLite behavior**: Render's free tier uses ephemeral local storage. On every fresh start, DawaSetu automatically creates the SQLite schema and seeds the sample demo dataset with no manual step. Anyone can also reset the demo database anytime via the **Reset demo data** button in the top bar (`POST /api/demo/reset`). *(Optional: set `DATABASE_URL` to a PostgreSQL URI if you want persistent cloud storage.)*
 
@@ -125,12 +159,13 @@ This runs all existing unit and API tests across `test_engine.py` and `test_api.
    - `VITE_API_URL` = `https://<your-render-service>.onrender.com` *(no trailing slash)*
 4. Click **Deploy site**. Once live, copy your Netlify URL (`https://<your-netlify-site>.netlify.app`) and make sure it is set in Render's `ALLOWED_ORIGINS` environment variable.
 
-## Switching from Sample Data to a Real District (Live Mode)
-1. Open the **Stock & Data** tab → **District & Live Setup**.
-2. Enter your real district name (e.g., `Jaipur District`) and click **Start Live District** (clears synthetic sample data and switches the header badge from **Sample data** to **Live district**).
-3. Download the **Jaipur CSV Template** (`id, name, type, lat, lon, block`), fill in your real warehouse & PHCs, and upload — the map automatically re-centers on your district.
-4. Upload historical **Daily Consumption CSV** (with stockout flags) and **Stock Batches CSV** (or enter via the mobile-friendly forms).
-5. You can return to synthetic demo data anytime by clicking **Load Sample** in the top bar.
+## Using the Live Pilot Workspace (First-Time Guide)
+1. Click **Live** in the top-bar **Demo | Live** switch and sign in as `PHC1`, `PHC2`, or `Officer`.
+2. **Officer (optional setup)**: Open **Pilot Admin & Audit** to refine PHC names, coordinates, or set a **manual distance (km)** between the two PHCs, and inspect the **Audit Log** (who, what, when).
+3. **Step 1 — Add stock**: In **Stock & Data → 1. Stock Batches**, enter current medicine batches and expiry dates (unit price and supplier are optional).
+4. **Step 2 — Enter estimated daily use**: In **2. Estimated Daily Use**, enter an estimated daily consumption per medicine. Results are labeled **Estimated** until 14 real consumption days exist.
+5. **Step 3 — Log daily "Issued today"**: In **3. Issued Today**, log units issued each day (or tick Stockout day). Once 14 real non-stockout days are recorded, DawaSetu switches automatically from **Estimated** to real 60-day consumption.
+6. **Transfers**: When safe redistributions (≤50 km) appear, the **Officer** approves them, the sending PHC marks **Dispatched**, and the receiving PHC marks **Received**.
 
 ## 2-Minute Judge Demo Flow
 1. **Dashboard**: Show the map (4 Red shortage PHCs, 3 Orange expiry-risk PHCs, 3 Green healthy PHCs). Slide **Surge Level** from `0.0` to `1.0` to watch Dengue NS1 & Malaria shortages jump. Toggle **List Fallback** and inspect a facility.

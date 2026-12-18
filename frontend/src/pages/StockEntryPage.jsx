@@ -5,23 +5,30 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Download,
+  Gauge,
   PlusCircle,
   Radio,
   RotateCcw,
+  Save,
   Upload,
 } from "lucide-react";
 import { api } from "../api";
-import { SampleDataBadge } from "../components/SampleBadge";
+import { EstimatedBadge, LivePrivacyBanner, SampleDataBadge } from "../components/SampleBadge";
 
 export default function StockEntryPage({
+  workspace = "demo",
+  liveUser = null,
   isSampleData = true,
   initialTab = "stock",
   refreshKey,
   onNotify,
   onDataChanged,
 }) {
-  const [activeTab, setActiveTab] = useState(initialTab); // "stock" | "consumption" | "district"
+  const isLive = workspace === "live";
+  const isPhcOnly = isLive && liveUser?.role === "phc";
+  const [activeTab, setActiveTab] = useState(initialTab); // "stock" | "estimated" | "consumption" | "district"
   const [meta, setMeta] = useState(null);
+  const [dashFacilities, setDashFacilities] = useState([]);
   const [staleItems, setStaleItems] = useState([]);
 
   // Tab 1: Manual Stock Batch Form
@@ -36,19 +43,24 @@ export default function StockEntryPage({
     return d.toISOString().slice(0, 10);
   });
   const [unitPrice, setUnitPrice] = useState("");
-  const [supplierName, setSupplierName] = useState("MedLife Pharma Pvt Ltd");
+  const [supplierName, setSupplierName] = useState(isLive ? "" : "MedLife Pharma Pvt Ltd");
   const [confirmCount, setConfirmCount] = useState(true);
 
   const [csvFile, setCsvFile] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [uploadResult, setUploadResult] = useState(null);
 
-  // Tab 2: Daily Consumption Entry & CSV
+  // Cold-start Estimated Daily Use (Live)
+  const [estFacilityId, setEstFacilityId] = useState("");
+  const [estInputs, setEstInputs] = useState({});
+  const [savingEstMedId, setSavingEstMedId] = useState("");
+
+  // Tab 2: Daily Consumption Entry ("Issued Today") & CSV
   const [consFacilityId, setConsFacilityId] = useState("");
   const [consMedId, setConsMedId] = useState("MED-02");
   const [consDate, setConsDate] = useState(() => {
     const d = new Date();
-    d.setDate(d.getDate() - 1);
+    if (!isLive) d.setDate(d.getDate() - 1);
     return d.toISOString().slice(0, 10);
   });
   const [consQty, setConsQty] = useState("10");
@@ -77,11 +89,20 @@ export default function StockEntryPage({
   }, [initialTab]);
 
   useEffect(() => {
+    if (isLive && activeTab === "district") {
+      setActiveTab("stock");
+    } else if (!isLive && activeTab === "estimated") {
+      setActiveTab("stock");
+    }
+  }, [isLive]);
+
+  useEffect(() => {
     let active = true;
     Promise.all([api.getMeta(), api.getDashboard(0)])
       .then(([metaRes, dashRes]) => {
         if (!active) return;
         setMeta(metaRes);
+        setDashFacilities(dashRes.facilities || []);
 
         const facs = metaRes.facilities || [];
         const phcs = facs.filter((f) => f.type === "phc");
@@ -92,9 +113,17 @@ export default function StockEntryPage({
         }
         if (phcs.length > 0) {
           setConsFacilityId((prev) => (phcs.some((f) => f.id === prev) ? prev : phcs[0].id));
+          setEstFacilityId((prev) => (phcs.some((f) => f.id === prev) ? prev : phcs[0].id));
         } else {
           setConsFacilityId("");
+          setEstFacilityId("");
         }
+
+        const estMap = {};
+        for (const item of metaRes.estimated_demands || []) {
+          estMap[`${item.facility_id}:${item.medicine_id}`] = String(item.estimated_daily_use);
+        }
+        setEstInputs(estMap);
 
         const stale = [];
         for (const fac of dashRes.facilities) {
@@ -120,7 +149,7 @@ export default function StockEntryPage({
     return () => {
       active = false;
     };
-  }, [refreshKey]);
+  }, [workspace, refreshKey]);
 
   const selectedMed = meta?.medicines?.find((m) => m.id === medicineId);
   const phcFacilities = (meta?.facilities || []).filter((f) => f.type === "phc");
@@ -183,6 +212,37 @@ export default function StockEntryPage({
       onDataChanged();
     } catch (err) {
       onNotify(err.message, "error");
+    }
+  };
+
+  const handleSaveEstimate = async (medId, clear = false) => {
+    if (!estFacilityId) return;
+    const key = `${estFacilityId}:${medId}`;
+    const raw = clear ? "" : (estInputs[key] || "").trim();
+    let val = null;
+    if (!clear && raw !== "") {
+      val = parseFloat(raw);
+      if (Number.isNaN(val) || val < 0) {
+        onNotify("Enter a valid non-negative number for estimated daily use.", "error");
+        return;
+      }
+    }
+    setSavingEstMedId(medId);
+    try {
+      const res = await api.setEstimatedDemand({
+        facility_id: estFacilityId,
+        medicine_id: medId,
+        estimated_daily_use: val,
+      });
+      onNotify(res.message);
+      if (clear) {
+        setEstInputs((prev) => ({ ...prev, [key]: "" }));
+      }
+      onDataChanged();
+    } catch (err) {
+      onNotify(err.message, "error");
+    } finally {
+      setSavingEstMedId("");
     }
   };
 
@@ -309,24 +369,35 @@ export default function StockEntryPage({
 
   return (
     <div className="space-y-5">
-      {/* Header + 3 Sub-Tabs */}
+      {/* Header + Sub-Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="flex items-center gap-2.5">
-            <h1 className="text-xl font-bold text-slate-900">Stock Entry &amp; Real-World Data Hub</h1>
-            <SampleDataBadge isSample={isSampleData} />
+            <h1 className="text-xl font-bold text-slate-900">
+              {isLive ? "Live Pilot Stock & Daily Entry" : "Stock Entry & Real-World Data Hub"}
+            </h1>
+            <SampleDataBadge workspace={workspace} isSample={isSampleData} />
           </div>
           <p className="mt-0.5 text-sm text-slate-600">
-            Log stock batches, daily consumption, stockout days, or switch to Live District Mode with your own PHCs.
+            {isLive
+              ? 'Step 1: Add stock → Step 2: Enter estimated daily use (cold start) → Step 3: Log daily "issued today".'
+              : "Log stock batches, daily consumption, stockout days, or switch to Live District Mode with your own PHCs."}
           </p>
         </div>
 
         <div className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-white p-1 shadow-sm">
-          {[
-            { id: "stock", label: "Stock Batches & Counts", icon: PlusCircle },
-            { id: "consumption", label: "Daily Consumption", icon: Activity },
-            { id: "district", label: "District & Live Setup", icon: Building2 },
-          ].map((t) => {
+          {(isLive
+            ? [
+                { id: "stock", label: "1. Stock Batches", icon: PlusCircle },
+                { id: "estimated", label: "2. Estimated Daily Use", icon: Gauge },
+                { id: "consumption", label: "3. Issued Today", icon: Activity },
+              ]
+            : [
+                { id: "stock", label: "Stock Batches & Counts", icon: PlusCircle },
+                { id: "consumption", label: "Daily Consumption", icon: Activity },
+                { id: "district", label: "District & Live Setup", icon: Building2 },
+              ]
+          ).map((t) => {
             const Icon = t.icon;
             return (
               <button
@@ -345,6 +416,8 @@ export default function StockEntryPage({
         </div>
       </div>
 
+      {isLive && <LivePrivacyBanner />}
+
       {/* ================================================================= */}
       {/* TAB 1: Stock Batches, CSV Upload & Pending Count Verification     */}
       {/* ================================================================= */}
@@ -359,11 +432,14 @@ export default function StockEntryPage({
             <form onSubmit={handleManualSubmit} className="mt-4 space-y-4">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
-                  <label className="block text-sm font-medium text-slate-700">Facility</label>
+                  <label className="block text-sm font-medium text-slate-700">
+                    Facility {isPhcOnly && <span className="text-xs font-normal text-slate-500">(Your PHC)</span>}
+                  </label>
                   <select
                     value={facilityId}
+                    disabled={isPhcOnly}
                     onChange={(e) => setFacilityId(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-teal-600 focus:outline-none"
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm disabled:bg-slate-100 focus:border-teal-600 focus:outline-none"
                   >
                     {(meta?.facilities || []).length === 0 && <option value="">No facilities yet</option>}
                     {(meta?.facilities || []).map((f) => (
@@ -431,12 +507,14 @@ export default function StockEntryPage({
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-slate-700">Unit Price (₹)</label>
+                  <label className="block text-sm font-medium text-slate-700">
+                    Unit Price (₹) {isLive && <span className="text-xs font-normal text-slate-500">(optional)</span>}
+                  </label>
                   <input
                     type="number"
                     min="0"
                     step="0.5"
-                    placeholder={selectedMed ? String(selectedMed.default_unit_price) : "0"}
+                    placeholder={isLive ? "Optional" : selectedMed ? String(selectedMed.default_unit_price) : "0"}
                     value={unitPrice}
                     onChange={(e) => setUnitPrice(e.target.value)}
                     className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm focus:border-teal-600 focus:outline-none"
@@ -444,10 +522,13 @@ export default function StockEntryPage({
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-slate-700">Supplier Name</label>
+                  <label className="block text-sm font-medium text-slate-700">
+                    Supplier Name {isLive && <span className="text-xs font-normal text-slate-500">(optional)</span>}
+                  </label>
                   <input
                     type="text"
-                    required
+                    required={!isLive}
+                    placeholder={isLive ? "Optional (default: District Supplier)" : ""}
                     value={supplierName}
                     onChange={(e) => setSupplierName(e.target.value)}
                     className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm focus:border-teal-600 focus:outline-none"
@@ -484,7 +565,7 @@ export default function StockEntryPage({
                   <h2 className="text-base font-bold text-slate-900">Bulk Stock CSV Upload</h2>
                 </div>
                 <a
-                  href={api.sampleCsvUrl}
+                  href={api.getSampleCsvUrl(workspace)}
                   download="dawasetu_sample_stock.csv"
                   className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100"
                 >
@@ -573,28 +654,137 @@ export default function StockEntryPage({
       )}
 
       {/* ================================================================= */}
-      {/* TAB 2: Daily Consumption Entry & Historical CSV Import            */}
+      {/* LIVE COLD START TAB: Estimated Daily Use (<14 days real data)     */}
+      {/* ================================================================= */}
+      {isLive && activeTab === "estimated" && (
+        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <Gauge className="h-5 w-5 text-violet-700" />
+                <h2 className="text-base font-bold text-slate-900">Estimated Daily Use (Cold Start)</h2>
+                <EstimatedBadge />
+              </div>
+              <p className="mt-1 text-xs text-slate-600">
+                Until a medicine has <strong>14 real days</strong> of logged consumption, DawaSetu uses your estimated
+                daily use and labels results <strong>&ldquo;Estimated&rdquo;</strong>. Once 14 real days are logged,
+                DawaSetu automatically switches to real 60-day consumption.
+              </p>
+            </div>
+
+            <div className="w-full sm:w-64">
+              <label className="block text-xs font-semibold text-slate-600">PHC</label>
+              <select
+                value={estFacilityId}
+                disabled={isPhcOnly}
+                onChange={(e) => setEstFacilityId(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm disabled:bg-slate-100 focus:border-teal-600 focus:outline-none"
+              >
+                {phcFacilities.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.name} ({f.id})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="mt-4 divide-y divide-slate-100">
+            {(meta?.medicines || []).map((med) => {
+              const key = `${estFacilityId}:${med.id}`;
+              const facDash = dashFacilities.find((f) => f.id === estFacilityId);
+              const medDash = facDash?.medicines?.find((m) => m.medicine_id === med.id);
+              const realDays = medDash?.real_consumption_days ?? 0;
+              const usingReal = realDays >= (meta?.cold_start_min_days || 14);
+              return (
+                <div
+                  key={med.id}
+                  className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm"
+                >
+                  <div>
+                    <div className="flex items-center gap-2 font-semibold text-slate-900">
+                      <span>{med.name}</span>
+                      <span className="text-xs font-normal text-slate-500">({med.unit}/day)</span>
+                      {usingReal ? (
+                        <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                          Real demand active ({realDays}d)
+                        </span>
+                      ) : (
+                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                          {realDays}/14 real days logged
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.5"
+                      placeholder="e.g. 10"
+                      value={estInputs[key] ?? ""}
+                      onChange={(e) =>
+                        setEstInputs((prev) => ({ ...prev, [key]: e.target.value }))
+                      }
+                      className="w-28 rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm focus:border-teal-600 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingEstMedId === med.id}
+                      onClick={() => handleSaveEstimate(med.id, false)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                      {savingEstMedId === med.id ? "Saving..." : "Save"}
+                    </button>
+                    {estInputs[key] && (
+                      <button
+                        type="button"
+                        disabled={savingEstMedId === med.id}
+                        onClick={() => handleSaveEstimate(med.id, true)}
+                        className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 2: Daily Consumption Entry ("Issued Today") & CSV Import      */}
       {/* ================================================================= */}
       {activeTab === "consumption" && (
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
           <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-7">
             <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
               <Activity className="h-5 w-5 text-teal-700" />
-              <h2 className="text-base font-bold text-slate-900">Log Daily PHC Consumption</h2>
+              <h2 className="text-base font-bold text-slate-900">
+                {isLive ? 'Log Daily "Issued Today"' : "Log Daily PHC Consumption"}
+              </h2>
             </div>
 
             <p className="mt-2 text-xs text-slate-600">
-              Record units dispensed on a given day. If the PHC had a stockout, tick the stockout checkbox so that day is excluded from the 60-day baseline demand average.
+              {isLive
+                ? "Enter stock counts issued today (no patient data). If a medicine was out of stock, tick the stockout checkbox so that day is excluded from the average."
+                : "Record units dispensed on a given day. If the PHC had a stockout, tick the stockout checkbox so that day is excluded from the 60-day baseline demand average."}
             </p>
 
             <form onSubmit={handleConsumptionSubmit} className="mt-4 space-y-4">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
-                  <label className="block text-sm font-medium text-slate-700">PHC</label>
+                  <label className="block text-sm font-medium text-slate-700">
+                    PHC {isPhcOnly && <span className="text-xs font-normal text-slate-500">(Your PHC)</span>}
+                  </label>
                   <select
                     value={consFacilityId}
+                    disabled={isPhcOnly}
                     onChange={(e) => setConsFacilityId(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-teal-600 focus:outline-none"
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm disabled:bg-slate-100 focus:border-teal-600 focus:outline-none"
                   >
                     {phcFacilities.length === 0 && <option value="">No PHCs yet</option>}
                     {phcFacilities.map((f) => (
@@ -634,7 +824,9 @@ export default function StockEntryPage({
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-slate-700">Quantity Dispensed</label>
+                  <label className="block text-sm font-medium text-slate-700">
+                    {isLive ? "Quantity Issued Today" : "Quantity Dispensed"}
+                  </label>
                   <input
                     type="number"
                     min="0"
@@ -675,7 +867,7 @@ export default function StockEntryPage({
                 <h2 className="text-base font-bold text-slate-900">Bulk Consumption CSV</h2>
               </div>
               <a
-                href={api.consumptionSampleCsvUrl}
+                href={api.getConsumptionSampleCsvUrl(workspace)}
                 download="dawasetu_consumption_template.csv"
                 className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100"
               >

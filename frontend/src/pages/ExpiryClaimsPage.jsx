@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { AlertOctagon, Clock, FileCheck2, RefreshCw, ShieldAlert } from "lucide-react";
 import { api, formatINR, formatNum } from "../api";
-import { SampleDataBadge } from "../components/SampleBadge";
+import { LivePrivacyBanner, SampleDataBadge } from "../components/SampleBadge";
 
 const CLAIM_OPTIONS = ["Not raised", "Raised", "Replaced"];
 
@@ -11,7 +11,14 @@ const CLAIM_STYLE = {
   Replaced: "border-emerald-300 bg-emerald-50 text-emerald-800",
 };
 
-export default function ExpiryClaimsPage({ isSampleData = true, refreshKey, onNotify, onDataChanged }) {
+export default function ExpiryClaimsPage({
+  workspace = "demo",
+  isSampleData = true,
+  refreshKey,
+  onNotify,
+  onDataChanged,
+}) {
+  const isLive = workspace === "live";
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [section, setSection] = useState("claims"); // "alerts" | "quarantine" | "claims"
@@ -34,7 +41,7 @@ export default function ExpiryClaimsPage({ isSampleData = true, refreshKey, onNo
     return () => {
       active = false;
     };
-  }, [refreshKey]);
+  }, [workspace, refreshKey]);
 
   const handleClaimChange = async (batchId, status) => {
     setUpdatingId(batchId);
@@ -57,7 +64,7 @@ export default function ExpiryClaimsPage({ isSampleData = true, refreshKey, onNo
         <div>
           <div className="flex items-center gap-2.5">
             <h1 className="text-xl font-bold text-slate-900">Expiry Alerts, Quarantine &amp; Supplier Claims</h1>
-            <SampleDataBadge isSample={isSampleData} />
+            <SampleDataBadge workspace={workspace} isSample={isSampleData} />
           </div>
           <p className="mt-0.5 text-sm text-slate-600">
             Alerts at 90, 60, and 30 days. Expired stock is quarantined automatically and tracked for supplier replacement.
@@ -83,6 +90,8 @@ export default function ExpiryClaimsPage({ isSampleData = true, refreshKey, onNo
           ))}
         </div>
       </div>
+
+      {isLive && <LivePrivacyBanner />}
 
       {/* Summary Cards */}
       {summary && (
@@ -149,6 +158,11 @@ export default function ExpiryClaimsPage({ isSampleData = true, refreshKey, onNo
             </h2>
           </div>
           <div className="overflow-x-auto">
+            {data.claims.length === 0 ? (
+              <div className="p-8 text-center text-sm text-slate-500">
+                No expired or near-expiry (≤90 days) batches yet. Batches within 90 days of expiry will appear here automatically.
+              </div>
+            ) : (
             <table className="w-full text-left text-sm">
               <thead className="bg-slate-50 text-xs uppercase text-slate-500">
                 <tr>
@@ -216,6 +230,7 @@ export default function ExpiryClaimsPage({ isSampleData = true, refreshKey, onNo
                 ))}
               </tbody>
             </table>
+            )}
           </div>
         </div>
       ) : section === "quarantine" ? (
@@ -236,6 +251,11 @@ export default function ExpiryClaimsPage({ isSampleData = true, refreshKey, onNo
             </span>
           </div>
           <div className="overflow-x-auto">
+            {data.quarantine.length === 0 ? (
+              <div className="p-8 text-center text-sm text-slate-500">
+                No expired batches in quarantine. Any expired stock will automatically appear here and be excluded from usable stock.
+              </div>
+            ) : (
             <table className="w-full text-left text-sm">
               <thead className="bg-slate-50 text-xs uppercase text-slate-500">
                 <tr>
@@ -266,6 +286,7 @@ export default function ExpiryClaimsPage({ isSampleData = true, refreshKey, onNo
                 ))}
               </tbody>
             </table>
+            )}
           </div>
         </div>
       ) : (

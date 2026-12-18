@@ -11,7 +11,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { api, formatINR, formatNum } from "../api";
-import { SampleDataBadge, SurgeSlider } from "../components/SampleBadge";
+import { EstimatedBadge, LivePrivacyBanner, SampleDataBadge, SurgeSlider } from "../components/SampleBadge";
 
 const STATUS_META = {
   red: {
@@ -45,6 +45,8 @@ const STATUS_META = {
 };
 
 export default function DashboardPage({
+  workspace = "demo",
+  liveUser = null,
   isSampleData = true,
   surgeLevel,
   onSurgeChange,
@@ -52,7 +54,9 @@ export default function DashboardPage({
   onNotify,
   onDataChanged,
   onOpenSetup,
+  onOpenStockTab,
 }) {
+  const isLive = workspace === "live";
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -83,7 +87,7 @@ export default function DashboardPage({
     return () => {
       active = false;
     };
-  }, [surgeLevel, refreshKey]);
+  }, [workspace, surgeLevel, refreshKey]);
 
   const handleConfirmCount = async (facilityId, medicineId, facilityName, medicineName) => {
     const key = `${facilityId}-${medicineId}`;
@@ -107,13 +111,23 @@ export default function DashboardPage({
       {/* Screen Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <div className="flex items-center gap-2.5">
-            <h1 className="text-xl font-bold text-slate-900">District Supply Dashboard</h1>
-            <SampleDataBadge isSample={isSampleData} />
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-xl font-bold text-slate-900">
+              {isLive ? "Live Pilot Supply Dashboard" : "District Supply Dashboard"}
+            </h1>
+            <SampleDataBadge workspace={workspace} isSample={isSampleData} />
+            {data?.has_estimated_demand && <EstimatedBadge label="Includes Estimated Demand" />}
           </div>
           <p className="mt-0.5 text-sm text-slate-600">
-            Real demand estimated from 60-day consumption (excluding stockout days) across{" "}
-            {data?.district_name || "your district"}.
+            {isLive
+              ? `2-PHC pilot workspace${
+                  data?.active_distance_km !== null && data?.active_distance_km !== undefined
+                    ? ` • Distance: ${data.active_distance_km} km${data.manual_distance_km !== null ? " (manual)" : ""}`
+                    : ""
+                }${liveUser?.role === "phc" ? " • Viewing your PHC" : " • Officer view (both PHCs)"}`
+              : `Real demand estimated from 60-day consumption (excluding stockout days) across ${
+                  data?.district_name || "your district"
+                }.`}
           </p>
         </div>
 
@@ -141,6 +155,81 @@ export default function DashboardPage({
           </button>
         </div>
       </div>
+
+      {isLive && <LivePrivacyBanner />}
+
+      {/* First-Time Pilot Guide (Live Workspace) */}
+      {isLive && data && (
+        <div className="rounded-xl border border-teal-200 bg-white p-4 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Live Pilot First-Time Guide</h2>
+              <p className="text-xs text-slate-600">
+                Complete these 3 steps to get shortage alerts, expiry risk, and safe transfer suggestions right away.
+              </p>
+            </div>
+            {data.pilot_guide?.has_stock && data.pilot_guide?.has_estimate && data.pilot_guide?.has_issued_today && (
+              <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
+                All 3 steps started
+              </span>
+            )}
+          </div>
+          <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
+            {[
+              {
+                num: 1,
+                done: Boolean(data.pilot_guide?.has_stock),
+                title: "Add stock",
+                desc: "Enter current medicine batches & expiry dates (unit price optional).",
+                cta: "Add stock",
+                tab: "stock",
+              },
+              {
+                num: 2,
+                done: Boolean(data.pilot_guide?.has_estimate),
+                title: "Enter estimated daily use",
+                desc: 'Used until 14 real days are logged; results are labeled "Estimated".',
+                cta: "Set estimate",
+                tab: "estimated",
+              },
+              {
+                num: 3,
+                done: Boolean(data.pilot_guide?.has_issued_today),
+                title: 'Log daily "issued today"',
+                desc: "Record daily issues (or stockouts). Switches to real demand at 14 days.",
+                cta: "Log issued today",
+                tab: "consumption",
+              },
+            ].map((step) => (
+              <div
+                key={step.num}
+                className={`flex flex-col justify-between rounded-lg border p-3 ${
+                  step.done ? "border-emerald-200 bg-emerald-50/50" : "border-slate-200 bg-slate-50/70"
+                }`}
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-900">
+                      Step {step.num}: {step.title}
+                    </span>
+                    {step.done && <CheckCircle2 className="h-4 w-4 text-emerald-600" />}
+                  </div>
+                  <p className="mt-1 text-xs text-slate-600">{step.desc}</p>
+                </div>
+                {onOpenStockTab && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenStockTab(step.tab)}
+                    className="mt-2.5 self-start rounded-md bg-teal-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-teal-800"
+                  >
+                    {step.cta}
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Surge Slider */}
       <SurgeSlider surgeLevel={surgeLevel} onChange={onSurgeChange} />
@@ -401,11 +490,27 @@ export default function DashboardPage({
                     </div>
                   </div>
 
-                  <div className="max-h-[415px] divide-y divide-slate-100 overflow-y-auto">
+                    <div className="max-h-[415px] divide-y divide-slate-100 overflow-y-auto">
+                    {isLive && selectedFacility.usable_stock_total === 0 && (
+                      <div className="bg-slate-50 px-4 py-3 text-xs text-slate-600">
+                        No stock batches entered for <strong>{selectedFacility.name}</strong> yet. Use{" "}
+                        <button
+                          type="button"
+                          onClick={() => onOpenStockTab && onOpenStockTab("stock")}
+                          className="font-semibold text-teal-700 underline"
+                        >
+                          Stock &amp; Data
+                        </button>{" "}
+                        to add your first batch and estimated daily use.
+                      </div>
+                    )}
                     {selectedFacility.medicines.map((m) => (
                       <div key={m.medicine_id} className="p-3.5 text-sm">
                         <div className="flex items-center justify-between gap-2">
-                          <div className="font-semibold text-slate-900">{m.medicine_name}</div>
+                          <div className="flex flex-wrap items-center gap-1.5 font-semibold text-slate-900">
+                            <span>{m.medicine_name}</span>
+                            {m.is_estimated && <EstimatedBadge />}
+                          </div>
                           <div className="flex items-center gap-1.5">
                             {m.is_shortage && (
                               <span className="rounded bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-800">
@@ -419,7 +524,7 @@ export default function DashboardPage({
                             )}
                             {!m.is_shortage && m.units_at_expiry_risk === 0 && (
                               <span className="rounded bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">
-                                OK
+                                {isLive && m.usable_stock === 0 && m.daily_demand === 0 ? "No data yet" : "OK"}
                               </span>
                             )}
                           </div>
@@ -437,13 +542,27 @@ export default function DashboardPage({
                             <strong className="text-slate-900">
                               {selectedFacility.type === "warehouse"
                                 ? "HQ buffer"
-                                : `${m.daily_demand.toFixed(1)}/day`}
+                                : m.daily_demand > 0
+                                ? `${m.daily_demand.toFixed(1)}/day`
+                                : "—"}
                             </strong>
+                            {isLive && m.demand_source === "estimated" && (
+                              <span className="block text-[10px] text-violet-700">
+                                Estimated ({m.real_consumption_days}/14 real days)
+                              </span>
+                            )}
+                            {isLive && m.demand_source === "partial_real" && (
+                              <span className="block text-[10px] text-violet-700">
+                                Estimated ({m.real_consumption_days}/14 real days)
+                              </span>
+                            )}
                           </div>
                           <div>
                             Cover:{" "}
                             <strong className="text-slate-900">
-                              {m.days_of_cover === null ? "—" : `${m.days_of_cover.toFixed(1)}d`}
+                              {m.days_of_cover === null || (isLive && m.usable_stock === 0 && m.daily_demand === 0)
+                                ? "—"
+                                : `${m.days_of_cover.toFixed(1)}d`}
                             </strong>
                           </div>
                         </div>

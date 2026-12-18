@@ -1,13 +1,19 @@
 """
-Deterministic synthetic sample data generator for DawaSetu.
+Deterministic synthetic sample data generator for DawaSetu (workspace='demo')
+plus first-boot initializer for the isolated 2-PHC Live Pilot workspace (workspace='live').
 
-Creates:
+Demo workspace:
 - 1 District Warehouse + 10 fictional PHCs within 40 km of one center point
 - 7 essential medicines loaded from config.json
 - 6 months (180 days) of daily consumption per PHC and medicine, including stockout days
 - Batch-wise stock with realistic shortages, near-expiry surpluses, expired quarantine stock,
   supplier names, unit prices, and stale (>7 day) verification timestamps
 - Zero patient data
+
+Live workspace:
+- Only 2 PHCs (LIVE-PHC-1, LIVE-PHC-2) named from PHC1_NAME / PHC2_NAME env vars
+- Zero stock, zero consumption, zero transfers, zero claims
+- Never modified, duplicated, or wiped by demo reset or restarts
 """
 
 from __future__ import annotations
@@ -17,7 +23,16 @@ import random
 from datetime import date, timedelta
 from pathlib import Path
 
-from database import DEFAULT_DB_PATH, clear_db, get_connection, init_db, load_config, set_setting
+from auth import LIVE_PHC1_ID, LIVE_PHC2_ID, get_live_phc_defaults
+from database import (
+    DEFAULT_DB_PATH,
+    clear_db,
+    ensure_medicines,
+    get_connection,
+    init_db,
+    load_config,
+    set_setting,
+)
 
 SUPPLIERS = [
     "MedLife Pharma Pvt Ltd",
@@ -78,16 +93,57 @@ def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 2 * r * math.asin(math.sqrt(a))
 
 
+def ensure_live_workspace_initialized(db_path: Path = DEFAULT_DB_PATH) -> bool:
+    """
+    Create the 2 default Live Pilot PHCs ONLY when workspace='live' has 0 facilities.
+    Never modifies, duplicates, or overwrites existing live rows on restarts.
+    Returns True if live PHCs were created on this call, False if already initialized.
+    """
+    init_db(db_path)
+    config = load_config()
+    phc1_name, phc2_name = get_live_phc_defaults()
+
+    conn = get_connection(db_path)
+    try:
+        ensure_medicines(conn, config)
+        live_count = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM facilities WHERE workspace = 'live'"
+        ).fetchone()["cnt"]
+        if live_count > 0:
+            conn.commit()
+            return False
+
+        # Insert ONLY the 2 pilot PHCs (zero stock, zero consumption, zero transfers, zero claims)
+        center = config["center"]
+        live_phcs = [
+            (LIVE_PHC1_ID, "live", phc1_name, "phc", round(center["lat"] + 0.04, 4), round(center["lon"] - 0.05, 4), "Pilot PHC 1"),
+            (LIVE_PHC2_ID, "live", phc2_name, "phc", round(center["lat"] - 0.04, 4), round(center["lon"] + 0.05, 4), "Pilot PHC 2"),
+        ]
+        conn.executemany(
+            """
+            INSERT INTO facilities (id, workspace, name, type, lat, lon, block)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            live_phcs,
+        )
+        set_setting(conn, "live:district_name", "Live Pilot (2 PHCs)")
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
 def seed_database(db_path: Path = DEFAULT_DB_PATH, reference_date: date | None = None) -> dict[str, int]:
     """
-    Initialize and populate the SQLite database with rich synthetic data.
-    Returns summary counts of inserted records.
+    Initialize and populate ONLY workspace='demo' with deterministic synthetic sample data.
+    Never deletes, modifies, or duplicates workspace='live' rows.
+    Returns summary counts of inserted demo records.
     """
     today = reference_date or date.today()
     rng = random.Random(42)
     config = load_config()
 
-    # Sanity-check that all PHCs sit within 40 km of the district center
+    # Sanity-check that all demo PHCs sit within 40 km of the district center
     center = config["center"]
     for fac in SAMPLE_FACILITIES:
         dist = haversine_km(center["lat"], center["lon"], fac["lat"], fac["lon"])
@@ -95,33 +151,26 @@ def seed_database(db_path: Path = DEFAULT_DB_PATH, reference_date: date | None =
             raise ValueError(f"{fac['name']} is {dist:.1f} km from center (must be <= 40 km)")
 
     init_db(db_path)
-    clear_db(db_path)
+    clear_db(db_path, workspace="demo")
 
     conn = get_connection(db_path)
     try:
-        # 1. Insert facilities
+        # 1. Insert demo facilities (workspace='demo')
         conn.executemany(
-            "INSERT INTO facilities (id, name, type, lat, lon, block) VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO facilities (id, workspace, name, type, lat, lon, block) VALUES (?, 'demo', ?, ?, ?, ?, ?)",
             [(f["id"], f["name"], f["type"], f["lat"], f["lon"], f["block"]) for f in SAMPLE_FACILITIES],
         )
 
-        # 2. Insert medicines from config.json
+        # 2. Upsert shared medicines catalog from config.json (never delete, so live FK refs stay intact)
         medicines = config["medicines"]
         med_by_id = {m["id"]: m for m in medicines}
-        conn.executemany(
-            "INSERT INTO medicines (id, name, unit, default_unit_price, surge_sensitivity) VALUES (?, ?, ?, ?, ?)",
-            [
-                (m["id"], m["name"], m["unit"], m["default_unit_price"], m["surge_sensitivity"])
-                for m in medicines
-            ],
-        )
+        ensure_medicines(conn, config)
 
-        # 3. Generate 6 months (180 days) of daily consumption per PHC and medicine
+        # 3. Generate 6 months (180 days) of daily consumption per demo PHC and medicine
         phcs = [f for f in SAMPLE_FACILITIES if f["type"] == "phc"]
         consumption_rows: list[tuple[str, str, str, int, int]] = []
         expected_daily: dict[tuple[str, str], float] = {}
 
-        # Specific PHC-medicine pairs that experienced recent stockout spells (demonstrates stockout exclusion)
         stockout_prone = {
             ("PHC-02", "MED-02"),  # Rampur - ORS
             ("PHC-02", "MED-06"),  # Rampur - Dengue NS1
@@ -138,7 +187,6 @@ def seed_database(db_path: Path = DEFAULT_DB_PATH, reference_date: date | None =
             for med in medicines:
                 mid = med["id"]
                 mean_use = max(2.0, round(BASE_PHC_DAILY_DEMAND[mid] * scale, 1))
-                # Override PHC-01 ORS & PHC-02 ORS to clean memorable rates for demos
                 if pid == "PHC-01" and mid == "MED-02":
                     mean_use = 3.0
                 elif pid == "PHC-02" and mid == "MED-02":
@@ -149,9 +197,7 @@ def seed_database(db_path: Path = DEFAULT_DB_PATH, reference_date: date | None =
 
                 for days_ago in range(180, 0, -1):
                     d = today - timedelta(days=days_ago)
-                    # Mild monsoon/seasonal wave over 6 months
                     seasonal = 1.0 + 0.15 * math.sin(2 * math.pi * days_ago / 180.0)
-                    # Inject stockout spells: ~18% in last 60 days for stockout-prone pairs, ~3% otherwise
                     stockout_prob = 0.18 if (has_heavy_stockouts and days_ago <= 60) else 0.03
                     if rng.random() < stockout_prob:
                         consumption_rows.append((pid, mid, d.isoformat(), 0, 1))
@@ -162,13 +208,13 @@ def seed_database(db_path: Path = DEFAULT_DB_PATH, reference_date: date | None =
 
         conn.executemany(
             """
-            INSERT INTO daily_consumption (facility_id, medicine_id, date, quantity_used, is_stockout)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO daily_consumption (workspace, facility_id, medicine_id, date, quantity_used, is_stockout)
+            VALUES ('demo', ?, ?, ?, ?, ?)
             """,
             consumption_rows,
         )
 
-        # 4. Generate batch-wise stock for Warehouse and all 10 PHCs
+        # 4. Generate batch-wise stock for Demo Warehouse and all 10 Demo PHCs
         batch_rows: list[tuple[str, str, str, str, int, str, float, str]] = []
         batch_counter = 1
 
@@ -190,28 +236,23 @@ def seed_database(db_path: Path = DEFAULT_DB_PATH, reference_date: date | None =
             batch_rows.append((bid, facility_id, medicine_id, bcode, qty, exp, price, supplier))
             return bid
 
-        # --- District Warehouse stock ---
-        # Mix of near-expiry (should go FEFO first), healthy stock, one <15d batch (blocked from transfer),
-        # and one already-expired batch (Quarantine + Supplier claim).
         wh_specs = [
-            # (med_id, qty, days_to_expiry, supplier_idx)
             ("MED-01", 4000, 50, 0),
             ("MED-01", 9000, 280, 1),
-            ("MED-02", 250, 35, 1),     # Near-expiry ORS at warehouse -> pushed FEFO
+            ("MED-02", 250, 35, 1),
             ("MED-02", 600, 240, 0),
-            ("MED-03", 180, 42, 2),     # Near-expiry IV fluid
+            ("MED-03", 180, 42, 2),
             ("MED-03", 500, 300, 2),
-            ("MED-04", 220, 58, 4),     # Near-expiry ACT
+            ("MED-04", 220, 58, 4),
             ("MED-04", 450, 260, 0),
-            ("MED-05", 900, 11, 1),     # < 15 days left: engine must NOT transfer this!
+            ("MED-05", 900, 11, 1),
             ("MED-05", 1800, 220, 1),
-            ("MED-06", 140, 48, 3),     # Near-expiry Dengue NS1 kits
+            ("MED-06", 140, 48, 3),
             ("MED-06", 300, 210, 3),
-            ("MED-07", 260, 72, 3),     # 90-day alert bucket
+            ("MED-07", 260, 72, 3),
             ("MED-07", 550, 290, 3),
-            # Expired stock at warehouse -> Quarantine
-            ("MED-06", 65, -14, 3),     # Expired Dengue NS1 kits (high value claim!)
-            ("MED-03", 90, -25, 2),     # Expired IV fluid
+            ("MED-06", 65, -14, 3),
+            ("MED-03", 90, -25, 2),
         ]
         expired_claim_batches: list[tuple[str, str, str, str, int, float, str]] = []
         for mid, qty, dte, sidx in wh_specs:
@@ -223,28 +264,25 @@ def seed_database(db_path: Path = DEFAULT_DB_PATH, reference_date: date | None =
                     (bid, "WH-01", mid, SUPPLIERS[sidx % len(SUPPLIERS)], qty, round(qty * price, 2), status)
                 )
 
-        # --- Deliberate PHC scenarios so Dashboard shows Red, Orange, and Green clearly ---
-        # Shortages (< 14 days cover):
         shortage_targets = {
-            ("PHC-02", "MED-02"): (48, 300),    # Rampur: ~4 days cover of ORS (Red)
-            ("PHC-02", "MED-06"): (18, 220),    # Rampur: ~3 days cover of Dengue NS1 (Red)
-            ("PHC-05", "MED-03"): (35, 250),    # Surajpur: ~4 days cover of IV fluid (Red)
-            ("PHC-05", "MED-04"): (30, 260),    # Surajpur: ~4 days cover of ACT (Red)
-            ("PHC-05", "MED-06"): (22, 190),    # Surajpur: ~4 days cover of Dengue NS1 (Red)
-            ("PHC-08", "MED-07"): (45, 240),    # Lakhanpur: ~4 days cover of Malaria RDT (Red)
-            ("PHC-08", "MED-01"): (320, 310),   # Lakhanpur: ~5 days cover of Paracetamol (Red)
-            ("PHC-08", "MED-02"): (65, 280),    # Lakhanpur: ~5 days cover of ORS (Red)
-            ("PHC-03", "MED-05"): (75, 200),    # Sitapur: ~6 days cover of Chloroquine (Red)
+            ("PHC-02", "MED-02"): (48, 300),
+            ("PHC-02", "MED-06"): (18, 220),
+            ("PHC-05", "MED-03"): (35, 250),
+            ("PHC-05", "MED-04"): (30, 260),
+            ("PHC-05", "MED-06"): (22, 190),
+            ("PHC-08", "MED-07"): (45, 240),
+            ("PHC-08", "MED-01"): (320, 310),
+            ("PHC-08", "MED-02"): (65, 280),
+            ("PHC-03", "MED-05"): (75, 200),
         }
 
-        # Expiry-risk surpluses (Orange): holding far more than they can use before expiry
         expiry_surplus_targets = {
-            ("PHC-01", "MED-02"): (520, 58),    # Devgarh: uses ~3/day, 520 ORS expiring in 58d -> ~346 at risk!
-            ("PHC-01", "MED-06"): (210, 44),    # Devgarh: uses ~2/day, 210 Dengue NS1 expiring in 44d
-            ("PHC-04", "MED-04"): (360, 48),    # Kalighat: uses ~2.8/day, 360 ACT expiring in 48d
-            ("PHC-04", "MED-03"): (280, 52),    # Kalighat: uses ~3.3/day, 280 IV fluid expiring in 52d
-            ("PHC-07", "MED-07"): (420, 50),    # Chandpur: uses ~4/day, 420 Malaria RDT expiring in 50d
-            ("PHC-07", "MED-05"): (650, 28),    # Chandpur: uses ~7/day, 650 Chloroquine expiring in 28d (30d alert)
+            ("PHC-01", "MED-02"): (520, 58),
+            ("PHC-01", "MED-06"): (210, 44),
+            ("PHC-04", "MED-04"): (360, 48),
+            ("PHC-04", "MED-03"): (280, 52),
+            ("PHC-07", "MED-07"): (420, 50),
+            ("PHC-07", "MED-05"): (650, 28),
         }
 
         for phc in phcs:
@@ -259,17 +297,14 @@ def seed_database(db_path: Path = DEFAULT_DB_PATH, reference_date: date | None =
                 elif (pid, mid) in expiry_surplus_targets:
                     qty, dte = expiry_surplus_targets[(pid, mid)]
                     add_batch(pid, mid, qty, dte, idx + 1)
-                    # Add a small long-expiry reserve batch as well
                     add_batch(pid, mid, int(round(daily * 20)), 270, idx)
                 else:
-                    # Healthy PHC stock: ~45-65 days of cover across 1-2 long-expiry batches
                     days_cover = rng.randint(45, 68)
                     qty1 = int(round(daily * (days_cover * 0.6)))
                     qty2 = int(round(daily * (days_cover * 0.4)))
                     add_batch(pid, mid, max(10, qty1), rng.randint(150, 260), idx)
                     add_batch(pid, mid, max(10, qty2), rng.randint(270, 390), idx + 2)
 
-        # Add a couple of expired batches at PHCs for Quarantine + Claims visibility
         phc_expired = [
             ("PHC-01", "MED-05", 140, -9, 1, "Not raised"),
             ("PHC-04", "MED-07", 50, -32, 3, "Replaced"),
@@ -284,20 +319,18 @@ def seed_database(db_path: Path = DEFAULT_DB_PATH, reference_date: date | None =
 
         conn.executemany(
             """
-            INSERT INTO batches (id, facility_id, medicine_id, batch_code, quantity, expiry_date, unit_price, supplier_name)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO batches (id, workspace, facility_id, medicine_id, batch_code, quantity, expiry_date, unit_price, supplier_name)
+            VALUES (?, 'demo', ?, ?, ?, ?, ?, ?, ?)
             """,
             batch_rows,
         )
 
-        # 5. Verification timestamps (last_verified)
-        # Most pairs verified within the last 1-5 days; a few intentionally stale (> 7 days)
-        # to trigger "Needs count" and block transfer approval until confirmed.
+        # 5. Verification timestamps (demo)
         stale_pairs = {
-            ("PHC-01", "MED-02"): 11,  # Stale donor (Devgarh ORS) -> blocks PHC-to-PHC approval until confirmed
-            ("PHC-05", "MED-04"): 10,  # Stale receiver (Surajpur ACT) -> blocks approval until confirmed
-            ("PHC-07", "MED-05"): 14,  # Stale donor (Chandpur Chloroquine)
-            ("PHC-10", "MED-01"): 9,   # Stale healthy PHC
+            ("PHC-01", "MED-02"): 11,
+            ("PHC-05", "MED-04"): 10,
+            ("PHC-07", "MED-05"): 14,
+            ("PHC-10", "MED-01"): 9,
         }
         verification_rows: list[tuple[str, str, str]] = []
         for phc in phcs:
@@ -309,21 +342,21 @@ def seed_database(db_path: Path = DEFAULT_DB_PATH, reference_date: date | None =
                 verification_rows.append((pid, mid, vdate))
 
         conn.executemany(
-            "INSERT INTO verifications (facility_id, medicine_id, last_verified) VALUES (?, ?, ?)",
+            "INSERT INTO verifications (workspace, facility_id, medicine_id, last_verified) VALUES ('demo', ?, ?, ?)",
             verification_rows,
         )
 
-        # 6. Seed supplier_claims for expired batches (near-expiry claims default to 'Not raised' dynamically)
+        # 6. Seed supplier_claims for demo expired batches
         now_iso = today.isoformat()
         conn.executemany(
             """
-            INSERT INTO supplier_claims (batch_id, facility_id, medicine_id, supplier_name, quantity, value_inr, status, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO supplier_claims (workspace, batch_id, facility_id, medicine_id, supplier_name, quantity, value_inr, status, updated_at)
+            VALUES ('demo', ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [(b, f, m, s, q, v, st, now_iso) for (b, f, m, s, q, v, st) in expired_claim_batches],
         )
 
-        # 7. Record sample mode metadata so every screen displays the "Sample data" badge
+        # 7. Record demo mode metadata
         set_setting(conn, "data_mode", "sample")
         set_setting(conn, "district_name", config["district_name"])
 
@@ -342,6 +375,7 @@ def seed_database(db_path: Path = DEFAULT_DB_PATH, reference_date: date | None =
 
 if __name__ == "__main__":
     summary = seed_database()
-    print("DawaSetu sample database seeded successfully:")
+    ensure_live_workspace_initialized()
+    print("DawaSetu demo database seeded (and live workspace initialized):")
     for k, v in summary.items():
         print(f"  {k}: {v}")

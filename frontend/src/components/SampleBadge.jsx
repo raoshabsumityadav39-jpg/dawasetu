@@ -1,12 +1,22 @@
 import React from "react";
-import { Activity, Database, Radio } from "lucide-react";
+import { Activity, Database, Info, Radio, ShieldCheck } from "lucide-react";
 
 /**
  * Shown on every screen.
- * Displays amber "Sample data" when using synthetic demo data,
- * or emerald "Live district" when switched to real-world Live Mode.
+ * - Demo workspace: amber "Sample data" badge
+ * - Live workspace: emerald "Live pilot" badge
  */
-export function SampleDataBadge({ isSample = true, className = "" }) {
+export function SampleDataBadge({ workspace = "demo", isSample = true, className = "" }) {
+  if (workspace === "live") {
+    return (
+      <span
+        className={`inline-flex items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800 ${className}`}
+      >
+        <Radio className="h-3.5 w-3.5" />
+        Live pilot
+      </span>
+    );
+  }
   if (!isSample) {
     return (
       <span
@@ -24,6 +34,33 @@ export function SampleDataBadge({ isSample = true, className = "" }) {
       <Database className="h-3.5 w-3.5" />
       Sample data
     </span>
+  );
+}
+
+/** Badge for cold-start estimated demand (<14 real days of consumption). */
+export function EstimatedBadge({ label = "Estimated", className = "" }) {
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-full border border-violet-200 bg-violet-50 px-2 py-0.5 text-[11px] font-semibold text-violet-800 ${className}`}
+      title="Based on PHC-entered estimated daily use (or <14 days of real consumption)"
+    >
+      <Info className="h-3 w-3" />
+      {label}
+    </span>
+  );
+}
+
+/** Persistent data-privacy reminder for the Live Pilot workspace. */
+export function LivePrivacyBanner({ className = "" }) {
+  return (
+    <div
+      className={`flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/90 px-3 py-2 text-xs font-medium text-emerald-900 ${className}`}
+    >
+      <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-700" />
+      <span>
+        <strong>Live pilot:</strong> Enter stock counts only. No patient data.
+      </span>
+    </div>
   );
 }
 

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { ArrowDownRight, CheckCircle2, RefreshCw, Sparkles, TrendingDown } from "lucide-react";
 import { api, formatINR, formatNum } from "../api";
-import { SampleDataBadge, SurgeSlider } from "../components/SampleBadge";
+import { EstimatedBadge, LivePrivacyBanner, SampleDataBadge, SurgeSlider } from "../components/SampleBadge";
 
 function MetricCompareCard({ title, beforeVal, afterVal, allVal, formatFn, subtitle }) {
   const maxVal = Math.max(beforeVal, afterVal, allVal, 1);
@@ -92,7 +92,16 @@ function MetricCompareCard({ title, beforeVal, afterVal, allVal, formatFn, subti
   );
 }
 
-export default function ImpactPage({ isSampleData = true, surgeLevel, onSurgeChange, refreshKey, onNotify }) {
+export default function ImpactPage({
+  workspace = "demo",
+  isSampleData = true,
+  surgeLevel,
+  onSurgeChange,
+  refreshKey,
+  onNotify,
+  onOpenStockTab,
+}) {
+  const isLive = workspace === "live";
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
 
@@ -113,7 +122,7 @@ export default function ImpactPage({ isSampleData = true, surgeLevel, onSurgeCha
     return () => {
       active = false;
     };
-  }, [surgeLevel, refreshKey]);
+  }, [workspace, surgeLevel, refreshKey]);
 
   const counts = data?.transfer_counts;
 
@@ -127,7 +136,8 @@ export default function ImpactPage({ isSampleData = true, surgeLevel, onSurgeCha
               <Sparkles className="h-3.5 w-3.5" />
               Projected
             </span>
-            <SampleDataBadge isSample={isSampleData} />
+            {data?.has_estimated_demand && <EstimatedBadge />}
+            <SampleDataBadge workspace={workspace} isSample={isSampleData} />
           </div>
           <p className="mt-0.5 text-sm text-slate-600">
             Projected before-vs-after comparison of shortages, units at expiry risk, and rupee value saved through approved transfers.
@@ -135,11 +145,30 @@ export default function ImpactPage({ isSampleData = true, surgeLevel, onSurgeCha
         </div>
       </div>
 
+      {isLive && <LivePrivacyBanner />}
+
       <SurgeSlider surgeLevel={surgeLevel} onChange={onSurgeChange} compact />
 
       {loading && !data ? (
         <div className="flex h-52 items-center justify-center rounded-xl border border-slate-200 bg-white text-sm text-slate-500">
           <RefreshCw className="mr-2 h-4 w-4 animate-spin" /> Calculating projected impact...
+        </div>
+      ) : data && isLive && !data.has_data ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-10 text-center shadow-sm">
+          <Sparkles className="mx-auto h-9 w-9 text-teal-700" />
+          <h2 className="mt-3 text-lg font-bold text-slate-900">No Live Pilot Stock Data Yet</h2>
+          <p className="mx-auto mt-1 max-w-md text-sm text-slate-600">
+            Add stock batches and enter estimated daily use (or daily &ldquo;issued today&rdquo; counts) to see projected shortages resolved and units rescued across the 2 pilot PHCs.
+          </p>
+          {onOpenStockTab && (
+            <button
+              type="button"
+              onClick={() => onOpenStockTab("stock")}
+              className="mt-4 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800"
+            >
+              Add First Stock Batch
+            </button>
+          )}
         </div>
       ) : (
         data && (
@@ -216,11 +245,11 @@ export default function ImpactPage({ isSampleData = true, surgeLevel, onSurgeCha
             <div className="rounded-xl border border-slate-200 bg-white p-4 text-xs text-slate-600 shadow-sm">
               <div className="flex items-center gap-1.5 font-semibold text-slate-800">
                 <CheckCircle2 className="h-4 w-4 text-teal-700" />
-                How this projected impact is calculated ({isSampleData ? "Sample data" : "Live district data"})
+                How this projected impact is calculated ({isLive ? "Live pilot data" : isSampleData ? "Sample data" : "Live district data"})
               </div>
               <p className="mt-1 leading-relaxed">
-                All figures above are <strong>projected</strong> estimates derived from synthetic sample stock and
-                60-day consumption (excluding stockout days) at surge level <strong>{surgeLevel.toFixed(1)}</strong>.
+                All figures above are <strong>{data.has_estimated_demand ? "estimated & projected" : "projected"}</strong>{" "}
+                from {isLive ? "your Live pilot workspace" : "synthetic sample stock and 60-day consumption"} (excluding stockout days) at surge level <strong>{surgeLevel.toFixed(1)}</strong>.
                 &ldquo;Before&rdquo; reflects pre-approval inventory; &ldquo;After Approvals&rdquo; applies your
                 Approved, Dispatched, and Received transfers using FEFO consumption; &ldquo;If All Approved&rdquo;
                 models approving all remaining pending suggestions.

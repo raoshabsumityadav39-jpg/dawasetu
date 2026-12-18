@@ -1,6 +1,5 @@
 # Render Blueprint for DawaSetu Backend (Free Python Web Service)
-# Set ALLOWED_ORIGINS in the Render Dashboard to your Netlify frontend URL
-# (e.g. https://your-site.netlify.app).
+# Configure secret/pilot env vars in the Render Dashboard (sync: false keeps PINs/secrets out of git).
 services:
   - type: web
     name: dawasetu-api
@@ -17,3 +16,17 @@ services:
         sync: false
       - key: DAWASETU_AUTO_SEED
         value: "true"
+      - key: DATABASE_URL
+        sync: false
+      - key: PHC1_NAME
+        sync: false
+      - key: PHC2_NAME
+        sync: false
+      - key: PHC1_PIN
+        sync: false
+      - key: PHC2_PIN
+        sync: false
+      - key: OFFICER_PIN
+        sync: false
+      - key: DAWASETU_AUTH_SECRET
+        sync: false

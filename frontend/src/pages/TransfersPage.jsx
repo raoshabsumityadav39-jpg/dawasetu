@@ -11,7 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { api, formatINR, formatNum } from "../api";
-import { SampleDataBadge, SurgeSlider } from "../components/SampleBadge";
+import { EstimatedBadge, LivePrivacyBanner, SampleDataBadge, SurgeSlider } from "../components/SampleBadge";
 
 const STATUS_BADGE = {
   Pending: "bg-slate-100 text-slate-700 border-slate-200",
@@ -22,6 +22,8 @@ const STATUS_BADGE = {
 };
 
 export default function TransfersPage({
+  workspace = "demo",
+  liveUser = null,
   isSampleData = true,
   surgeLevel,
   onSurgeChange,
@@ -29,6 +31,7 @@ export default function TransfersPage({
   onNotify,
   onDataChanged,
 }) {
+  const isLive = workspace === "live";
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState("suggestions"); // "suggestions" | "history"
@@ -51,7 +54,7 @@ export default function TransfersPage({
     return () => {
       active = false;
     };
-  }, [surgeLevel, refreshKey]);
+  }, [workspace, surgeLevel, refreshKey]);
 
   const handleDecision = async (sugg, action) => {
     const key = `${sugg.batch_id}-${sugg.target_facility_id}-${action}`;
@@ -121,6 +124,8 @@ export default function TransfersPage({
 
   const suggestions = data?.suggestions || [];
   const transfers = data?.transfers || [];
+  const canApprove = data?.can_approve ?? true;
+  const userFacId = liveUser?.facility_id || null;
 
   return (
     <div className="space-y-5">
@@ -128,7 +133,7 @@ export default function TransfersPage({
         <div>
           <div className="flex items-center gap-2.5">
             <h1 className="text-xl font-bold text-slate-900">Redistribution &amp; Transfers</h1>
-            <SampleDataBadge isSample={isSampleData} />
+            <SampleDataBadge workspace={workspace} isSample={isSampleData} />
           </div>
           <p className="mt-0.5 text-sm text-slate-600">
             FEFO order: Warehouse near-expiry first (&ge;15d shelf life) &rarr; PHC surplus rescue (&le;50 km, donor keeps &ge;30d cover) &rarr; top up to 30d cover.
@@ -157,6 +162,8 @@ export default function TransfersPage({
         </div>
       </div>
 
+      {isLive && <LivePrivacyBanner />}
+
       <SurgeSlider surgeLevel={surgeLevel} onChange={onSurgeChange} compact />
 
       {loading && !data ? (
@@ -167,9 +174,14 @@ export default function TransfersPage({
         suggestions.length === 0 ? (
           <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-8 text-center">
             <CheckCircle2 className="mx-auto h-8 w-8 text-emerald-600" />
-            <h3 className="mt-2 text-base font-semibold text-emerald-900">No pending transfers needed</h3>
+            <h3 className="mt-2 text-base font-semibold text-emerald-900">
+              {isLive ? "No transfer suggestions yet" : "No pending transfers needed"}
+            </h3>
             <p className="mt-1 text-sm text-emerald-800">
-              All feasible shortages are covered or reserved by approved transfers. Check the{" "}
+              {isLive
+                ? "Once both pilot PHCs have stock batches and daily use (or estimated daily use), safe redistribution suggestions within 50 km will appear here."
+                : "All feasible shortages are covered or reserved by approved transfers."}{" "}
+              Check the{" "}
               <button type="button" onClick={() => setTab("history")} className="font-semibold underline">
                 Approved &amp; Tracking
               </button>{" "}
@@ -202,8 +214,10 @@ export default function TransfersPage({
                           {formatNum(s.quantity)} {s.unit} {s.medicine_name}
                         </span>
                         <span className="text-xs font-medium text-slate-500">
-                          Batch {s.batch_code} • Expires in {s.days_to_expiry}d • {formatINR(s.value_inr)}
+                          Batch {s.batch_code} • Expires in {s.days_to_expiry}d
+                          {s.value_inr > 0 ? ` • ${formatINR(s.value_inr)}` : ""}
                         </span>
+                        {s.is_estimated && <EstimatedBadge />}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 text-sm text-slate-700">
@@ -218,29 +232,37 @@ export default function TransfersPage({
 
                     {/* Action Buttons */}
                     <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={s.needs_count || busyKey !== ""}
-                        onClick={() => handleDecision(s, "Approved")}
-                        title={
-                          s.needs_count
-                            ? "Blocked until PHC confirms stock count (>7 days old)"
-                            : "Approve and reserve units"
-                        }
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-300"
-                      >
-                        <Check className="h-4 w-4" />
-                        Approve
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyKey !== ""}
-                        onClick={() => handleDecision(s, "Rejected")}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                      >
-                        <X className="h-4 w-4" />
-                        Reject
-                      </button>
+                      {canApprove ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={s.needs_count || busyKey !== ""}
+                            onClick={() => handleDecision(s, "Approved")}
+                            title={
+                              s.needs_count
+                                ? "Blocked until PHC confirms stock count (>7 days old)"
+                                : "Approve and reserve units"
+                            }
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-300"
+                          >
+                            <Check className="h-4 w-4" />
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyKey !== ""}
+                            onClick={() => handleDecision(s, "Rejected")}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                          >
+                            <X className="h-4 w-4" />
+                            Reject
+                          </button>
+                        </>
+                      ) : (
+                        <span className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-600">
+                          Officer approval required
+                        </span>
+                      )}
                     </div>
                   </div>
 
@@ -260,14 +282,16 @@ export default function TransfersPage({
                           <strong>{s.needs_count_facilities.join(", ")}</strong> confirms current stock count.
                         </span>
                       </div>
-                      <button
-                        type="button"
-                        disabled={busyKey !== ""}
-                        onClick={() => handleQuickVerify(s)}
-                        className="rounded-md bg-amber-600 px-3 py-1 font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
-                      >
-                        Confirm Count Now
-                      </button>
+                      {canApprove && (
+                        <button
+                          type="button"
+                          disabled={busyKey !== ""}
+                          onClick={() => handleQuickVerify(s)}
+                          className="rounded-md bg-amber-600 px-3 py-1 font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+                        >
+                          Confirm Count Now
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -314,26 +338,30 @@ export default function TransfersPage({
                   <div className="flex flex-wrap items-center gap-2">
                     {t.status === "Approved" && (
                       <>
-                        <button
-                          type="button"
-                          disabled={busyKey !== ""}
-                          onClick={() => handleStatusChange(t.id, "Dispatched")}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
-                        >
-                          <Truck className="h-4 w-4" />
-                          Mark Dispatched
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busyKey !== ""}
-                          onClick={() => handleStatusChange(t.id, "Rejected")}
-                          className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                        >
-                          Cancel
-                        </button>
+                        {(canApprove || t.source_facility_id === userFacId) && (
+                          <button
+                            type="button"
+                            disabled={busyKey !== ""}
+                            onClick={() => handleStatusChange(t.id, "Dispatched")}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+                          >
+                            <Truck className="h-4 w-4" />
+                            Mark Dispatched
+                          </button>
+                        )}
+                        {canApprove && (
+                          <button
+                            type="button"
+                            disabled={busyKey !== ""}
+                            onClick={() => handleStatusChange(t.id, "Rejected")}
+                            className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                          >
+                            Cancel
+                          </button>
+                        )}
                       </>
                     )}
-                    {t.status === "Dispatched" && (
+                    {t.status === "Dispatched" && (canApprove || t.target_facility_id === userFacId) && (
                       <button
                         type="button"
                         disabled={busyKey !== ""}
