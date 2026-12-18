@@ -1,9 +1,15 @@
 /**
  * Lightweight API client for the DawaSetu FastAPI backend.
- * Works both in local dev (Vite proxy) and single-URL production (FastAPI serving dist/).
+ * Reads the backend origin from VITE_API_URL (falling back to http://localhost:8000 in dev).
  */
 
-const API_BASE = "/api";
+const RAW_API_URL = (
+  import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:8000" : "")
+)
+  .trim()
+  .replace(/\/+$/, "");
+
+const API_BASE = RAW_API_URL.endsWith("/api") ? RAW_API_URL : `${RAW_API_URL}/api`;
 
 async function request(path, options = {}) {
   const res = await fetch(`${API_BASE}${path}`, options);
@@ -92,7 +98,8 @@ export const api = {
       body: JSON.stringify({ status }),
     }),
   getImpact: (surgeLevel) => request(`/impact?surge_level=${encodeURIComponent(surgeLevel)}`),
-  resetSampleData: () => request("/reset-sample-data", { method: "POST" }),
+  resetDemoData: () => request("/demo/reset", { method: "POST" }),
+  resetSampleData: () => request("/demo/reset", { method: "POST" }),
 };
 
 /** Format Indian Rupees cleanly (e.g., ₹1,28,146). */

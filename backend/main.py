@@ -13,6 +13,7 @@ import csv
 import io
 import os
 import uuid
+from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -128,17 +129,54 @@ def _resolve_static_dir() -> Path | None:
     return None
 
 
+def _get_allowed_origins() -> list[str]:
+    """Parse comma-separated ALLOWED_ORIGINS env var, defaulting to http://localhost:5173."""
+    raw = os.environ.get("ALLOWED_ORIGINS", "http://localhost:5173")
+    origins = [origin.strip().rstrip("/") for origin in raw.split(",") if origin.strip()]
+    return origins or ["http://localhost:5173"]
+
+
+def _ensure_db_seeded(db_path: Path) -> None:
+    """Create tables if missing and auto-seed sample data when the database is empty."""
+    init_db(db_path)
+    auto_seed = os.environ.get("DAWASETU_AUTO_SEED", "true").lower() != "false"
+    if not auto_seed:
+        return
+
+    needs_seed = False
+    conn = get_connection(db_path)
+    try:
+        settings = get_settings(conn)
+        if settings.get("data_mode") != "live":
+            fac_count = conn.execute("SELECT COUNT(*) AS cnt FROM facilities").fetchone()["cnt"]
+            med_count = conn.execute("SELECT COUNT(*) AS cnt FROM medicines").fetchone()["cnt"]
+            batch_count = conn.execute("SELECT COUNT(*) AS cnt FROM batches").fetchone()["cnt"]
+            needs_seed = fac_count == 0 or med_count == 0 or batch_count == 0
+    finally:
+        conn.close()
+
+    if needs_seed:
+        seed_database(db_path)
+
+
 def create_app(db_path: Path = DEFAULT_DB_PATH, static_dir: Path | None = None) -> FastAPI:
     """App factory so tests can inject an isolated temporary SQLite database."""
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        _ensure_db_seeded(db_path)
+        yield
+
     app = FastAPI(
         title="DawaSetu API",
         description="District medicine demand, expiry risk, and redistribution web app.",
         version="0.2.0",
+        lifespan=lifespan,
     )
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=_get_allowed_origins(),
         allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -147,17 +185,8 @@ def create_app(db_path: Path = DEFAULT_DB_PATH, static_dir: Path | None = None) 
     config = load_config()
     policy = PolicyConfig.from_dict(config)
 
-    # Ensure database exists; auto-seed sample data on first start unless DAWASETU_AUTO_SEED=false
-    init_db(db_path)
-    auto_seed = os.environ.get("DAWASETU_AUTO_SEED", "true").lower() != "false"
-    conn_init = get_connection(db_path)
-    try:
-        settings_init = get_settings(conn_init)
-        fac_count = conn_init.execute("SELECT COUNT(*) AS cnt FROM facilities").fetchone()["cnt"]
-        if fac_count == 0 and settings_init.get("data_mode") != "live" and auto_seed:
-            seed_database(db_path)
-    finally:
-        conn_init.close()
+    # Ensure database and seed exist immediately on app creation as well as lifespan startup
+    _ensure_db_seeded(db_path)
 
     # -----------------------------------------------------------------------
     # Helper: Load full network snapshot + app mode from SQLite
@@ -267,6 +296,10 @@ def create_app(db_path: Path = DEFAULT_DB_PATH, static_dir: Path | None = None) 
     # -----------------------------------------------------------------------
     # Core Read & Health Endpoints
     # -----------------------------------------------------------------------
+
+    @app.get("/health")
+    def root_health() -> dict[str, str]:
+        return {"status": "ok"}
 
     @app.get("/api/health")
     def health() -> dict[str, Any]:
@@ -1326,6 +1359,12 @@ def create_app(db_path: Path = DEFAULT_DB_PATH, static_dir: Path | None = None) 
             },
         }
 
+    @app.post("/api/demo/reset")
+    def reset_demo_data() -> dict[str, Any]:
+        """Wipe and re-seed the database back to the fresh deterministic demo dataset."""
+        summary = seed_database(db_path)
+        return {"status": "ok", "message": "Demo data reset.", "data_mode": "sample", "summary": summary}
+
     @app.post("/api/reset-sample-data")
     def reset_sample_data() -> dict[str, Any]:
         """Reset SQLite back to the fresh deterministic synthetic sample dataset."""
@@ -1346,7 +1385,7 @@ def create_app(db_path: Path = DEFAULT_DB_PATH, static_dir: Path | None = None) 
         @app.get("/{full_path:path}", include_in_schema=False)
         def serve_spa(full_path: str):
             # Never hijack /api/* or OpenAPI docs
-            if full_path.startswith("api/") or full_path in ("api", "docs", "redoc", "openapi.json"):
+            if full_path.startswith("api/") or full_path in ("api", "health", "docs", "redoc", "openapi.json"):
                 raise HTTPException(status_code=404, detail="Not found")
             candidate = (resolved_static / full_path).resolve()
             if full_path and candidate.is_file() and str(candidate).startswith(str(resolved_static.resolve())):

@@ -33,6 +33,8 @@ dawasetu/
 │   ├── test_engine.py   # 15 unit tests for engine.py (including required baseline & 320 ORS tests)
 │   └── test_api.py      # End-to-end FastAPI + SQLite tests
 └── frontend/
+    ├── .env.example     # Example VITE_API_URL configuration
+    ├── netlify.toml     # Netlify build & SPA redirect config
     └── src/
         ├── App.jsx
         ├── api.js
@@ -56,7 +58,6 @@ cd backend
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-python seed.py
 uvicorn main:app --reload --port 8000
 ```
 
@@ -66,58 +67,63 @@ cd backend
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-python seed.py
 uvicorn main:app --reload --port 8000
 ```
 
-API docs will be available at `http://127.0.0.1:8000/docs`.
+- On startup, if `backend/dawasetu.db` or its tables are missing or empty, the backend automatically creates all tables and seeds the sample demo dataset (no manual seed step needed).
+- CORS allows `http://localhost:5173` by default. Set `ALLOWED_ORIGINS` (comma-separated) to override.
+- Health check: `GET http://localhost:8000/health` → `{"status":"ok"}`. API docs: `http://localhost:8000/docs`.
 
 ### 2. Run the Frontend (Terminal 2)
 From the `dawasetu/frontend` folder:
 ```bash
 cd frontend
+cp .env.example .env   # Optional in dev: defaults to http://localhost:8000
 npm install
 npm run dev
 ```
 
-Open **`http://localhost:5173`** in your browser. Vite proxies `/api/*` automatically to `http://127.0.0.1:8000`.
+Open **`http://localhost:5173`** in your browser. In development, the frontend automatically reads `VITE_API_URL` and falls back to `http://localhost:8000` when unset.
 
 ### 3. Run Unit & API Tests
 From `dawasetu/backend`:
 ```bash
 pytest -v
 ```
-This runs all 19 tests across `test_engine.py` and `test_api.py`, including:
+This runs all existing unit and API tests across `test_engine.py` and `test_api.py`, including:
 - Baseline demand excluding stockout days (10 days, 5 stockout, 50 units used → `10/day`)
 - Required PHC-to-PHC test case (PHC A 500 ORS @ 60d & 3/day → PHC B 40 ORS @ 1 yr & 10/day → `move 320 ORS`)
 
-## Deploy Online (Free Single-URL — Render or Railway)
+## Deploy Online (Backend on Render Free + Frontend on Netlify Free)
 
-DawaSetu builds into **one single service** where FastAPI serves both the compiled React frontend (`frontend/dist`) and all `/api/*` endpoints from the same URL (zero CORS/proxy setup).
+### Step 1: Deploy Backend on Render (Free)
+1. Push this repository to GitHub.
+2. In [Render](https://render.com), either:
+   - Click **New + → Blueprint** and select the repository (auto-reads [render.yaml](render.yaml)), **or**
+   - Click **New + → Web Service**, select the repository, and configure:
+     - **Root Directory**: `backend`
+     - **Runtime**: `Python 3`
+     - **Build Command**: `pip install -r requirements.txt`
+     - **Start Command**: `uvicorn main:app --host 0.0.0.0 --port $PORT`
+     - **Health Check Path**: `/health`
+     - **Plan**: `Free`
+3. Add environment variables in Render:
+   - `ALLOWED_ORIGINS` = `https://<your-netlify-site>.netlify.app` *(comma-separated if you want to allow multiple origins, e.g. `https://<your-netlify-site>.netlify.app,http://localhost:5173`)*
+   - `DAWASETU_AUTO_SEED` = `true`
+4. Deploy and verify `https://<your-render-service>.onrender.com/health` returns `{"status":"ok"}`.
+5. **Fresh-start SQLite behavior**: Render's free tier uses ephemeral local storage. On every fresh start, DawaSetu automatically creates the SQLite schema and seeds the sample demo dataset with no manual step. Anyone can also reset the demo database anytime via the **Reset demo data** button in the top bar (`POST /api/demo/reset`). *(Optional: set `DATABASE_URL` to a PostgreSQL URI if you want persistent cloud storage.)*
 
-### Option A: Deploy on Render + Supabase PostgreSQL (100% Free & Permanent Storage)
-1. Push the `dawasetu/` folder to a GitHub repository.
-2. In your **Supabase Dashboard** → click **Connect** (top bar) → select **Session Pooler** (IPv4 compatible for Render) → copy the PostgreSQL URI and replace `[YOUR-PASSWORD]` with your Supabase DB password.
-3. Go to [render.com](https://render.com) → **New +** → **Blueprint** → select your GitHub repo (Render auto-detects [render.yaml](render.yaml) and [Dockerfile](Dockerfile)).
-4. When Render prompts for `DATABASE_URL`, paste your Supabase Session Pooler URI (never commit your DB password into GitHub!).
-5. Click **Apply** — within ~2–3 minutes your live URL is online! Visit `https://<your-app>.onrender.com/api/health` to confirm `"db_backend": "postgres"`.
-6. *(Local dev still uses SQLite automatically whenever `DATABASE_URL` is unset.)*
-
-### Option B: Deploy on Railway
-1. Push `dawasetu/` to GitHub.
-2. Go to [railway.app](https://railway.app) → **New Project** → **Deploy from GitHub repo**.
-3. Railway automatically reads [railway.json](railway.json) and builds the multi-stage [Dockerfile](Dockerfile).
-4. *(Optional)* Attach a Railway Volume mounted at `/app/data` so SQLite persists across redeploys.
-
-### Option C: Run Production Single-URL Locally
-```powershell
-cd frontend
-npm install
-npm run build
-cd ..\backend
-.\.venv\Scripts\uvicorn.exe main:app --host 0.0.0.0 --port 8000
-```
-Open **`http://127.0.0.1:8000`** — FastAPI serves the full React app and API together on one port!
+### Step 2: Deploy Frontend on Netlify (Free)
+1. In [Netlify](https://app.netlify.com), click **Add new site → Import an existing project** and select the GitHub repository.
+2. Under **Site configuration → Build & deploy**:
+   - **Base directory**: `frontend`
+   - Netlify automatically reads [frontend/netlify.toml](frontend/netlify.toml):
+     - **Build command**: `npm run build`
+     - **Publish directory**: `dist`
+     - **SPA Redirect**: `/*` → `/index.html` (`200`)
+3. Under **Environment variables**, add:
+   - `VITE_API_URL` = `https://<your-render-service>.onrender.com` *(no trailing slash)*
+4. Click **Deploy site**. Once live, copy your Netlify URL (`https://<your-netlify-site>.netlify.app`) and make sure it is set in Render's `ALLOWED_ORIGINS` environment variable.
 
 ## Switching from Sample Data to a Real District (Live Mode)
 1. Open the **Stock & Data** tab → **District & Live Setup**.
@@ -131,4 +137,4 @@ Open **`http://127.0.0.1:8000`** — FastAPI serves the full React app and API t
 2. **Transfers**: Read the plain-language **Why** box on a PHC → PHC rescue suggestion. Show how a stale (`>7d`) PHC is flagged **"Needs count"** and blocks **Approve**. Click **Confirm Count Now** → **Approve** (reserves units) → switch to **Approved & Tracking** → **Mark Dispatched** → **Mark Received**.
 3. **Stock Entry**: Download the **Sample CSV**, upload it back, or add a batch via the mobile-friendly form.
 4. **Expiry & Claims**: Show **Quarantine** (expired stock excluded from usable stock) and update a **Supplier Claim** from `Not raised` → `Raised` → `Replaced`.
-5. **Impact**: Show **Projected Before vs After Approvals** (shortages resolved, units rescued, and ₹ value saved). Click **Reset Demo** in the top bar anytime to restore clean sample data.
+5. **Impact**: Show **Projected Before vs After Approvals** (shortages resolved, units rescued, and ₹ value saved). Click **Reset demo data** in the top bar anytime (with in-page confirmation) to wipe changes and restore clean sample data.

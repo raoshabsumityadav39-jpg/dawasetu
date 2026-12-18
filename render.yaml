@@ -1,17 +1,19 @@
-# One-click Render Blueprint deployment for DawaSetu (Single URL: React + FastAPI)
-# Connect Supabase PostgreSQL by pasting your Supabase Session Pooler URI into DATABASE_URL
-# in the Render Dashboard (sync: false keeps your DB password safely out of git!).
+# Render Blueprint for DawaSetu Backend (Free Python Web Service)
+# Set ALLOWED_ORIGINS in the Render Dashboard to your Netlify frontend URL
+# (e.g. https://your-site.netlify.app).
 services:
   - type: web
-    name: dawasetu
-    runtime: docker
+    name: dawasetu-api
+    runtime: python
     plan: free
-    dockerfilePath: ./Dockerfile
-    healthCheckPath: /api/health
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
     envVars:
-      - key: DATABASE_URL
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+      - key: ALLOWED_ORIGINS
         sync: false
-      - key: DAWASETU_DB_PATH
-        value: /app/data/dawasetu.db
       - key: DAWASETU_AUTO_SEED
         value: "true"
