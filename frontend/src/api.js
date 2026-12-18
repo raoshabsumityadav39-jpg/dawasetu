@@ -12,8 +12,10 @@ const RAW_API_URL = (
 
 const API_BASE = RAW_API_URL.endsWith("/api") ? RAW_API_URL : `${RAW_API_URL}/api`;
 
-const TOKEN_STORAGE_KEY = "dawasetu_live_token";
+const ACCOUNT_STORAGE_KEY = "dawasetu_live_account";
 const WORKSPACE_STORAGE_KEY = "dawasetu_workspace";
+
+const VALID_LIVE_ACCOUNTS = ["Officer", "PHC1", "PHC2"];
 
 let currentWorkspace = (() => {
   try {
@@ -24,11 +26,12 @@ let currentWorkspace = (() => {
   }
 })();
 
-let currentLiveToken = (() => {
+let currentLiveAccount = (() => {
   try {
-    return window.sessionStorage.getItem(TOKEN_STORAGE_KEY) || "";
+    const saved = window.sessionStorage.getItem(ACCOUNT_STORAGE_KEY);
+    return VALID_LIVE_ACCOUNTS.includes(saved) ? saved : "Officer";
   } catch {
-    return "";
+    return "Officer";
   }
 })();
 
@@ -45,33 +48,25 @@ export function setWorkspace(ws) {
   }
 }
 
-export function getLiveToken() {
-  return currentLiveToken;
+export function getLiveAccount() {
+  return currentLiveAccount;
 }
 
-export function setLiveToken(token) {
-  currentLiveToken = token || "";
+export function setLiveAccount(account) {
+  currentLiveAccount = VALID_LIVE_ACCOUNTS.includes(account) ? account : "Officer";
   try {
-    if (currentLiveToken) {
-      window.sessionStorage.setItem(TOKEN_STORAGE_KEY, currentLiveToken);
-    } else {
-      window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-    }
+    window.sessionStorage.setItem(ACCOUNT_STORAGE_KEY, currentLiveAccount);
   } catch {
     // ignore storage errors
   }
 }
 
-export function clearLiveToken() {
-  setLiveToken("");
-}
-
-async function request(path, options = {}, { workspaceOverride = null, skipAuth = false } = {}) {
+async function request(path, options = {}, { workspaceOverride = null } = {}) {
   const ws = workspaceOverride || currentWorkspace;
   const headers = new Headers(options.headers || {});
   headers.set("X-Workspace", ws);
-  if (!skipAuth && ws === "live" && currentLiveToken) {
-    headers.set("Authorization", `Bearer ${currentLiveToken}`);
+  if (ws === "live") {
+    headers.set("X-Live-Account", currentLiveAccount);
   }
 
   const res = await fetch(`${API_BASE}${path}`, {

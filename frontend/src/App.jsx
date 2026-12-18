@@ -4,20 +4,17 @@ import {
   BarChart3,
   ClipboardPlus,
   LayoutDashboard,
-  LogOut,
   RotateCcw,
   Settings2,
   ShieldAlert,
 } from "lucide-react";
 import {
   api,
-  clearLiveToken,
-  getLiveToken,
+  getLiveAccount,
   getWorkspace,
-  setLiveToken,
+  setLiveAccount as persistLiveAccount,
   setWorkspace as persistWorkspace,
 } from "./api";
-import LiveLoginCard from "./components/LiveLoginCard";
 import { SampleDataBadge } from "./components/SampleBadge";
 import DashboardPage from "./pages/DashboardPage";
 import ExpiryClaimsPage from "./pages/ExpiryClaimsPage";
@@ -34,10 +31,20 @@ const BASE_NAV_ITEMS = [
   { id: "impact", label: "Impact", icon: BarChart3 },
 ];
 
+const DEFAULT_LIVE_USERS = {
+  Officer: { account: "Officer", role: "officer", facility_id: null, display_name: "District Officer" },
+  PHC1: { account: "PHC1", role: "phc", facility_id: "LIVE-PHC-1", display_name: "PHC 1" },
+  PHC2: { account: "PHC2", role: "phc", facility_id: "LIVE-PHC-2", display_name: "PHC 2" },
+};
+
 export default function App() {
   const [workspace, setWorkspaceState] = useState(() => getWorkspace());
-  const [liveUser, setLiveUser] = useState(null);
-  const [checkingAuth, setCheckingAuth] = useState(() => getWorkspace() === "live" && Boolean(getLiveToken()));
+  const [liveAccount, setLiveAccountState] = useState(() => getLiveAccount());
+  const [liveAccounts, setLiveAccounts] = useState([
+    { account: "Officer", role: "officer", facility_id: null, label: "Officer — District Pilot Admin" },
+    { account: "PHC1", role: "phc", facility_id: "LIVE-PHC-1", label: "PHC1 — PHC 1" },
+    { account: "PHC2", role: "phc", facility_id: "LIVE-PHC-2", label: "PHC2 — PHC 2" },
+  ]);
 
   const [page, setPage] = useState("dashboard");
   const [stockInitialTab, setStockInitialTab] = useState("stock");
@@ -61,34 +68,31 @@ export default function App() {
     setRefreshKey((k) => k + 1);
   };
 
-  // Validate saved Live token whenever entering Live workspace
+  const switchLiveAccount = (nextAccount) => {
+    persistLiveAccount(nextAccount);
+    setLiveAccountState(nextAccount);
+    if (nextAccount !== "Officer" && page === "admin") {
+      setPage("dashboard");
+    }
+    setRefreshKey((k) => k + 1);
+  };
+
+  // Load Live account labels (shows live PHC names in dropdown)
   useEffect(() => {
-    if (workspace !== "live") {
-      setCheckingAuth(false);
-      return;
-    }
-    const token = getLiveToken();
-    if (!token) {
-      setLiveUser(null);
-      setCheckingAuth(false);
-      return;
-    }
+    if (workspace !== "live") return;
     let active = true;
-    setCheckingAuth(true);
     api
-      .liveMe()
-      .then((user) => {
-        if (active) setLiveUser(user);
-      })
-      .catch(() => {
-        if (active) {
-          clearLiveToken();
-          setLiveUser(null);
+      .getLiveAccounts()
+      .then((res) => {
+        if (active && Array.isArray(res.accounts) && res.accounts.length > 0) {
+          const ordered = [
+            ...res.accounts.filter((a) => a.account === "Officer"),
+            ...res.accounts.filter((a) => a.account !== "Officer"),
+          ];
+          setLiveAccounts(ordered);
         }
       })
-      .finally(() => {
-        if (active) setCheckingAuth(false);
-      });
+      .catch(() => {});
     return () => {
       active = false;
     };
@@ -96,11 +100,6 @@ export default function App() {
 
   // Fetch workspace header metadata
   useEffect(() => {
-    if (workspace === "live" && !liveUser) {
-      setIsSampleData(false);
-      setDistrictName("Live Pilot (2 PHCs)");
-      return;
-    }
     let active = true;
     api
       .getHealth(workspace)
@@ -113,7 +112,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [workspace, liveUser, refreshKey]);
+  }, [workspace, liveAccount, refreshKey]);
 
   const notify = (message, type = "success") => {
     setToast({ message, type, id: Date.now() });
@@ -155,27 +154,15 @@ export default function App() {
     }
   };
 
-  const handleAuthenticated = (token, user) => {
-    setLiveToken(token);
-    setLiveUser(user);
-    setPage("dashboard");
-    triggerRefresh();
-    notify(`Signed in as ${user.account} (${user.display_name}).`);
-  };
-
-  const handleLogout = async () => {
-    try {
-      await api.liveLogout();
-    } catch {
-      // ignore logout network errors
-    }
-    clearLiveToken();
-    setLiveUser(null);
-    setPage("dashboard");
-    notify("Signed out of Live pilot.");
-  };
-
   const isLive = workspace === "live";
+  const matchedAcc = liveAccounts.find((a) => a.account === liveAccount);
+  const liveUser = isLive
+    ? {
+        ...(DEFAULT_LIVE_USERS[liveAccount] || DEFAULT_LIVE_USERS.Officer),
+        display_name: matchedAcc?.label || DEFAULT_LIVE_USERS[liveAccount]?.display_name || "District Officer",
+      }
+    : null;
+
   const isOfficer = isLive && liveUser?.role === "officer";
   const navItems = isOfficer
     ? [...BASE_NAV_ITEMS, { id: "admin", label: "Pilot Admin & Audit", icon: Settings2 }]
@@ -204,35 +191,33 @@ export default function App() {
             </div>
           </div>
 
-          {/* Primary Navigation (hidden while Live login gate is shown) */}
-          {(!isLive || liveUser) && (
-            <nav className="flex flex-wrap items-center gap-1">
-              {navItems.map((item) => {
-                const Icon = item.icon;
-                const active = page === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      if (item.id === "stock") setStockInitialTab("stock");
-                      setPage(item.id);
-                    }}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-sm font-medium transition ${
-                      active
-                        ? "bg-teal-700 text-white shadow-sm"
-                        : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-                    }`}
-                  >
-                    <Icon className="h-4 w-4" />
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
-            </nav>
-          )}
+          {/* Primary Navigation */}
+          <nav className="flex flex-wrap items-center gap-1">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = page === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    if (item.id === "stock") setStockInitialTab("stock");
+                    setPage(item.id);
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-sm font-medium transition ${
+                    active
+                      ? "bg-teal-700 text-white shadow-sm"
+                      : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                  }`}
+                >
+                  <Icon className="h-4 w-4" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
 
-          {/* Right Controls: Demo/Live Switch + Reset (Demo) or User/Sign Out (Live) */}
+          {/* Right Controls: Demo/Live Switch + Reset (Demo) or Role Selector (Live) */}
           <div className="flex flex-wrap items-center gap-2">
             {/* Demo / Live Workspace Switch */}
             <div
@@ -276,21 +261,18 @@ export default function App() {
                 Reset demo data
               </button>
             ) : (
-              liveUser && (
-                <div className="flex items-center gap-2">
-                  <span className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-900">
-                    {liveUser.account}: {liveUser.display_name}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleLogout}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                  >
-                    <LogOut className="h-3.5 w-3.5" />
-                    Sign out
-                  </button>
-                </div>
-              )
+              <select
+                aria-label="Live pilot role"
+                value={liveAccount}
+                onChange={(e) => switchLiveAccount(e.target.value)}
+                className="rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-900 focus:border-teal-600 focus:outline-none"
+              >
+                {liveAccounts.map((acc) => (
+                  <option key={acc.account} value={acc.account}>
+                    {acc.label}
+                  </option>
+                ))}
+              </select>
             )}
           </div>
         </div>
@@ -357,83 +339,70 @@ export default function App() {
 
       {/* Main Screen Content */}
       <main className="mx-auto max-w-7xl px-4 py-6">
-        {isLive && checkingAuth ? (
-          <div className="flex h-64 items-center justify-center rounded-xl border border-slate-200 bg-white text-sm text-slate-500">
-            Checking Live pilot session...
-          </div>
-        ) : isLive && !liveUser ? (
-          <LiveLoginCard
-            onAuthenticated={handleAuthenticated}
-            onBackToDemo={() => switchWorkspace("demo")}
+        {page === "dashboard" && (
+          <DashboardPage
+            workspace={workspace}
+            liveUser={liveUser}
+            isSampleData={isSampleData}
+            surgeLevel={surgeLevel}
+            onSurgeChange={setSurgeLevel}
+            refreshKey={refreshKey}
+            onNotify={notify}
+            onDataChanged={triggerRefresh}
+            onOpenSetup={() => openStockTab(isLive ? "stock" : "district")}
+            onOpenStockTab={openStockTab}
           />
-        ) : (
-          <>
-            {page === "dashboard" && (
-              <DashboardPage
-                workspace={workspace}
-                liveUser={liveUser}
-                isSampleData={isSampleData}
-                surgeLevel={surgeLevel}
-                onSurgeChange={setSurgeLevel}
-                refreshKey={refreshKey}
-                onNotify={notify}
-                onDataChanged={triggerRefresh}
-                onOpenSetup={() => openStockTab(isLive ? "stock" : "district")}
-                onOpenStockTab={openStockTab}
-              />
-            )}
-            {page === "transfers" && (
-              <TransfersPage
-                workspace={workspace}
-                liveUser={liveUser}
-                isSampleData={isSampleData}
-                surgeLevel={surgeLevel}
-                onSurgeChange={setSurgeLevel}
-                refreshKey={refreshKey}
-                onNotify={notify}
-                onDataChanged={triggerRefresh}
-              />
-            )}
-            {page === "stock" && (
-              <StockEntryPage
-                workspace={workspace}
-                liveUser={liveUser}
-                isSampleData={isSampleData}
-                initialTab={stockInitialTab}
-                refreshKey={refreshKey}
-                onNotify={notify}
-                onDataChanged={triggerRefresh}
-              />
-            )}
-            {page === "expiry" && (
-              <ExpiryClaimsPage
-                workspace={workspace}
-                liveUser={liveUser}
-                isSampleData={isSampleData}
-                refreshKey={refreshKey}
-                onNotify={notify}
-                onDataChanged={triggerRefresh}
-              />
-            )}
-            {page === "impact" && (
-              <ImpactPage
-                workspace={workspace}
-                isSampleData={isSampleData}
-                surgeLevel={surgeLevel}
-                onSurgeChange={setSurgeLevel}
-                refreshKey={refreshKey}
-                onNotify={notify}
-                onOpenStockTab={openStockTab}
-              />
-            )}
-            {page === "admin" && isOfficer && (
-              <PilotAdminPage
-                refreshKey={refreshKey}
-                onNotify={notify}
-                onDataChanged={triggerRefresh}
-              />
-            )}
-          </>
+        )}
+        {page === "transfers" && (
+          <TransfersPage
+            workspace={workspace}
+            liveUser={liveUser}
+            isSampleData={isSampleData}
+            surgeLevel={surgeLevel}
+            onSurgeChange={setSurgeLevel}
+            refreshKey={refreshKey}
+            onNotify={notify}
+            onDataChanged={triggerRefresh}
+          />
+        )}
+        {page === "stock" && (
+          <StockEntryPage
+            workspace={workspace}
+            liveUser={liveUser}
+            isSampleData={isSampleData}
+            initialTab={stockInitialTab}
+            refreshKey={refreshKey}
+            onNotify={notify}
+            onDataChanged={triggerRefresh}
+          />
+        )}
+        {page === "expiry" && (
+          <ExpiryClaimsPage
+            workspace={workspace}
+            liveUser={liveUser}
+            isSampleData={isSampleData}
+            refreshKey={refreshKey}
+            onNotify={notify}
+            onDataChanged={triggerRefresh}
+          />
+        )}
+        {page === "impact" && (
+          <ImpactPage
+            workspace={workspace}
+            isSampleData={isSampleData}
+            surgeLevel={surgeLevel}
+            onSurgeChange={setSurgeLevel}
+            refreshKey={refreshKey}
+            onNotify={notify}
+            onOpenStockTab={openStockTab}
+          />
+        )}
+        {page === "admin" && isOfficer && (
+          <PilotAdminPage
+            refreshKey={refreshKey}
+            onNotify={notify}
+            onDataChanged={triggerRefresh}
+          />
         )}
       </main>
     </div>

@@ -59,7 +59,7 @@ Use the **Demo | Live** switch in the top bar to move between two strictly isola
 | Feature | Demo Workspace (`demo`) | Live Pilot Workspace (`live`) |
 | --- | --- | --- |
 | **Badge & Privacy Notice** | **Sample data** | **Live pilot** + *"Enter stock counts only. No patient data."* |
-| **Access / Auth** | Open without login | PIN login required (`PHC1`, `PHC2`, `Officer`) with PBKDF2 hashing, signed tokens & failed-attempt lockout |
+| **Access / Roles** | Open without login | Opens directly (no PIN); switch between `Officer`, `PHC1`, and `PHC2` in the top bar |
 | **Initial Facilities** | 1 District Warehouse + 10 fictional PHCs + 6 months synthetic data | Only 2 real PHCs (`PHC1_NAME`, `PHC2_NAME`) with zero stock, consumption, transfers, or claims |
 | **Permissions** | Full interactive sandbox | `PHC1` / `PHC2` edit only their own PHC; `Officer` sees both, approves transfers, edits PHC name/location/manual distance, and views the Audit Log |
 | **Cold Start (<14 days)** | 180 days seeded | PHCs enter **Estimated daily use** (labeled **Estimated**) until 14 real daily consumption days are logged; unit prices optional |
@@ -160,7 +160,7 @@ This runs all existing unit and API tests across `test_engine.py` and `test_api.
 4. Click **Deploy site**. Once live, copy your Netlify URL (`https://<your-netlify-site>.netlify.app`) and make sure it is set in Render's `ALLOWED_ORIGINS` environment variable.
 
 ## Using the Live Pilot Workspace (First-Time Guide)
-1. Click **Live** in the top-bar **Demo | Live** switch and sign in as `PHC1`, `PHC2`, or `Officer`.
+1. Click **Live** in the top-bar **Demo | Live** switch — it opens directly (no PIN required). Use the top-bar role selector to switch between `Officer`, `PHC1`, and `PHC2`.
 2. **Officer (optional setup)**: Open **Pilot Admin & Audit** to refine PHC names, coordinates, or set a **manual distance (km)** between the two PHCs, and inspect the **Audit Log** (who, what, when).
 3. **Step 1 — Add stock**: In **Stock & Data → 1. Stock Batches**, enter current medicine batches and expiry dates (unit price and supplier are optional).
 4. **Step 2 — Enter estimated daily use**: In **2. Estimated Daily Use**, enter an estimated daily consumption per medicine. Results are labeled **Estimated** until 14 real consumption days exist.

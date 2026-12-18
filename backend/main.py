@@ -82,7 +82,7 @@ COLD_START_MIN_REAL_DAYS = 14
 
 class LiveLoginRequest(BaseModel):
     account: str = Field(..., min_length=2, max_length=20)
-    pin: str = Field(..., min_length=1, max_length=64)
+    pin: str = Field(default="", max_length=64)
 
 
 class TransferDecisionRequest(BaseModel):
@@ -333,12 +333,35 @@ def create_app(db_path: Path = DEFAULT_DB_PATH, static_dir: Path | None = None) 
     _ensure_db_seeded(db_path)
 
     # -----------------------------------------------------------------------
-    # Dependency: Workspace Resolution & Live Auth Enforcement
+    # Dependency: Workspace Resolution (Live opens directly, no PIN required)
     # -----------------------------------------------------------------------
+
+    def _resolve_live_user(
+        x_live_account: str | None,
+        account_param: str | None,
+        authorization: str | None,
+    ) -> LiveUser:
+        token = _extract_bearer_token(authorization)
+        if token:
+            token_user = verify_signed_token(token)
+            if token_user is not None:
+                return token_user
+        requested = account_param or x_live_account or "Officer"
+        canonical = normalize_account(requested)
+        if not canonical:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid live account '{requested}'. Use 'Officer', 'PHC1', or 'PHC2'.",
+            )
+        user = get_account_user(canonical)
+        assert user is not None
+        return user
 
     def get_ctx(
         workspace: str | None = Query(default=None),
+        account: str | None = Query(default=None),
         x_workspace: str | None = Header(default=None, alias="X-Workspace"),
+        x_live_account: str | None = Header(default=None, alias="X-Live-Account"),
         authorization: str | None = Header(default=None, alias="Authorization"),
     ) -> WorkspaceContext:
         ws = (workspace or x_workspace or "demo").strip().lower()
@@ -347,20 +370,15 @@ def create_app(db_path: Path = DEFAULT_DB_PATH, static_dir: Path | None = None) 
         if ws == "demo":
             return WorkspaceContext(workspace="demo", user=None)
 
-        token = _extract_bearer_token(authorization)
-        user = verify_signed_token(token)
-        if user is None:
-            raise HTTPException(status_code=401, detail="Authentication required for Live workspace.")
+        user = _resolve_live_user(x_live_account, account, authorization)
         return WorkspaceContext(workspace="live", user=user)
 
     def get_live_user(
+        account: str | None = Query(default=None),
+        x_live_account: str | None = Header(default=None, alias="X-Live-Account"),
         authorization: str | None = Header(default=None, alias="Authorization"),
     ) -> LiveUser:
-        token = _extract_bearer_token(authorization)
-        user = verify_signed_token(token)
-        if user is None:
-            raise HTTPException(status_code=401, detail="Authentication required for Live workspace.")
-        return user
+        return _resolve_live_user(x_live_account, account, authorization)
 
     # -----------------------------------------------------------------------
     # Helper: Load Strictly Workspace-Scoped Network Snapshot
@@ -595,24 +613,16 @@ def create_app(db_path: Path = DEFAULT_DB_PATH, static_dir: Path | None = None) 
     @app.get("/api/health")
     def health(
         workspace: str | None = Query(default=None),
+        account: str | None = Query(default=None),
         x_workspace: str | None = Header(default=None, alias="X-Workspace"),
+        x_live_account: str | None = Header(default=None, alias="X-Live-Account"),
         authorization: str | None = Header(default=None, alias="Authorization"),
     ) -> dict[str, Any]:
         ws = (workspace or x_workspace or "demo").strip().lower()
         if ws not in VALID_WORKSPACES:
             ws = "demo"
         if ws == "live":
-            user = verify_signed_token(_extract_bearer_token(authorization))
-            if user is None:
-                return {
-                    "status": "ok",
-                    "workspace": "live",
-                    "authenticated": False,
-                    "db_backend": "postgres" if is_postgres(db_path) else "sqlite",
-                    "data_mode": "live_pilot",
-                    "sample_data": False,
-                    "district_name": "Live Pilot (2 PHCs)",
-                }
+            user = _resolve_live_user(x_live_account, account, authorization)
             net = load_network("live")
             return {
                 "status": "ok",
@@ -671,31 +681,11 @@ def create_app(db_path: Path = DEFAULT_DB_PATH, static_dir: Path | None = None) 
 
     @app.post("/api/live/login")
     def live_login(req: LiveLoginRequest, request: Request) -> dict[str, Any]:
+        """Direct account switch for Live workspace (no PIN required)."""
         canonical = normalize_account(req.account)
-        client_ip = request.client.host if request.client else "unknown"
-        limiter_key = f"{client_ip}:{canonical or req.account.strip().lower()}"
+        if not canonical:
+            raise HTTPException(status_code=400, detail="Invalid account. Use PHC1, PHC2, or Officer.")
 
-        retry_after = rate_limiter.check_blocked(limiter_key)
-        if retry_after > 0:
-            raise HTTPException(
-                status_code=429,
-                detail=f"Too many failed login attempts. Try again in {retry_after} seconds.",
-            )
-
-        if not canonical or not verify_pin(canonical, req.pin):
-            attempts = rate_limiter.record_failure(limiter_key)
-            remaining = max(0, rate_limiter.max_attempts - attempts)
-            if remaining == 0:
-                raise HTTPException(
-                    status_code=429,
-                    detail=f"Too many failed login attempts. Locked for {rate_limiter.window_seconds} seconds.",
-                )
-            raise HTTPException(
-                status_code=401,
-                detail=f"Invalid account or PIN. {remaining} attempt(s) remaining.",
-            )
-
-        rate_limiter.clear(limiter_key)
         user = get_account_user(canonical)
         assert user is not None
         token = create_signed_token(user)
@@ -715,7 +705,7 @@ def create_app(db_path: Path = DEFAULT_DB_PATH, static_dir: Path | None = None) 
                 actor=user.account,
                 role=user.role,
                 action="login",
-                details=f"{user.account} signed into Live pilot workspace.",
+                details=f"{user.account} opened Live pilot workspace.",
             )
             conn.commit()
         finally:

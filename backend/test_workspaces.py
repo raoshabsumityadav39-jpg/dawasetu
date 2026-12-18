@@ -123,13 +123,9 @@ def test_legacy_sqlite_migration_sets_workspace_demo_and_postgres_ddl(tmp_path: 
     assert pg_ddl.count("workspace TEXT NOT NULL") >= 9
 
 
-def test_demo_no_login_and_live_auth_with_rate_limit(tmp_path: Path, monkeypatch):
-    """Demo works without login; Live requires PIN auth and rate-limits failed attempts."""
-    monkeypatch.setenv("PHC1_PIN", "1357")
-    monkeypatch.setenv("LOGIN_MAX_ATTEMPTS", "3")
-    monkeypatch.setenv("LOGIN_LOCKOUT_SECONDS", "60")
-
-    app = create_app(db_path=tmp_path / "auth.db")
+def test_demo_and_live_open_directly_without_pin(tmp_path: Path):
+    """Both Demo and Live open directly without a PIN; Live defaults to Officer and supports role switching."""
+    app = create_app(db_path=tmp_path / "direct.db")
     client = TestClient(app)
 
     # Demo works with no login
@@ -138,30 +134,26 @@ def test_demo_no_login_and_live_auth_with_rate_limit(tmp_path: Path, monkeypatch
     assert demo_dash.json()["sample_data"] is True
     assert demo_dash.json()["summary"]["total_phcs"] == 10
 
-    # Live blocks unauthenticated requests and tampered tokens
-    assert client.get("/api/dashboard?surge_level=0", headers={"X-Workspace": "live"}).status_code == 401
-    assert (
-        client.get(
-            "/api/dashboard?surge_level=0",
-            headers={"X-Workspace": "live", "Authorization": "Bearer fake.token"},
-        ).status_code
-        == 401
+    # Live opens directly with NO Authorization header or PIN (defaults to Officer, sees both live PHCs)
+    live_dash = client.get("/api/dashboard?surge_level=0", headers={"X-Workspace": "live"})
+    assert live_dash.status_code == 200
+    assert live_dash.json()["workspace"] == "live"
+    assert len(live_dash.json()["facilities"]) == 2
+
+    # Switching role via X-Live-Account works directly without PIN
+    phc1_dash = client.get(
+        "/api/dashboard?surge_level=0",
+        headers={"X-Workspace": "live", "X-Live-Account": "PHC1"},
     )
+    assert phc1_dash.status_code == 200
+    assert [f["id"] for f in phc1_dash.json()["facilities"]] == [LIVE_PHC1_ID]
 
-    # Rate limit after 3 failed PIN attempts
-    r1 = client.post("/api/live/login", json={"account": "PHC1", "pin": "0000"})
-    assert r1.status_code == 401
-    r2 = client.post("/api/live/login", json={"account": "PHC1", "pin": "0000"})
-    assert r2.status_code == 401
-    r3 = client.post("/api/live/login", json={"account": "PHC1", "pin": "0000"})
-    assert r3.status_code == 429
-    # Even the right PIN is blocked while locked out
-    r4 = client.post("/api/live/login", json={"account": "PHC1", "pin": "1357"})
-    assert r4.status_code == 429
-
-    # Another account (Officer) still works
-    off = _login(client, "Officer", "9999")
-    assert client.get("/api/live/me", headers=off).json()["role"] == "officer"
+    # Invalid account rejected cleanly
+    bad_acc = client.get(
+        "/api/dashboard?surge_level=0",
+        headers={"X-Workspace": "live", "X-Live-Account": "UnknownUser"},
+    )
+    assert bad_acc.status_code == 400
 
 
 def test_cross_workspace_isolation_even_under_50km(tmp_path: Path, monkeypatch):
